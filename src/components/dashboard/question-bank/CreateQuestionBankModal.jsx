@@ -21,7 +21,11 @@ import {
   createQuestionVersion,
   getQuestionAuthoringDetail
 } from '../../../services/questionBankService';
-import { toQuestionBankPayload, resolveQuestionBankAnswerKey } from '../../../utils/questionBankAdapters';
+import {
+  toQuestionBankPayload,
+  resolveQuestionBankAnswerKey,
+  removeOptionAndRemapAnswers
+} from '../../../utils/questionBankAdapters';
 
 export const CreateQuestionBankModal = ({
   isOpen,
@@ -263,21 +267,37 @@ export const CreateQuestionBankModal = ({
 
   const handleRemoveOption = (indexToRemove) => {
     if (options.length <= 2) return;
-    const updated = options.filter((_, idx) => idx !== indexToRemove).map((opt, idx) => ({
-      id: `opt_${idx + 1}`,
-      text: opt.text
-    }));
-    setOptions(updated);
-    if (!updated.some(o => o.id === correctOptionId)) {
-      setCorrectOptionId(updated[0]?.id || 'opt_1');
+    const remapped = removeOptionAndRemapAnswers(
+      options,
+      indexToRemove,
+      correctOptionId,
+      correctOptionIds
+    );
+    setOptions(remapped.options);
+    setCorrectOptionId(remapped.correctOptionId);
+    setCorrectOptionIds(remapped.correctOptionIds);
+
+    if (questionType === 'single_choice' && remapped.removedCorrectSingle) {
+      setAnswerMappingWarning(
+        'Thầy/Cô vừa xóa lựa chọn đang được chọn làm đáp án đúng. Vui lòng chọn lại đáp án đúng trước khi lưu.'
+      );
+    } else if (questionType === 'multiple_choice' && remapped.removedCorrectMultiple) {
+      if (remapped.correctOptionIds.length === 0) {
+        setAnswerMappingWarning(
+          'Thầy/Cô vừa xóa toàn bộ đáp án đúng đã chọn. Vui lòng đánh dấu ít nhất một đáp án đúng trước khi lưu.'
+        );
+      } else {
+        setAnswerMappingWarning(
+          'Một lựa chọn đáp án đúng vừa bị xóa. Vui lòng kiểm tra lại các đáp án đúng còn lại.'
+        );
+      }
     }
-    setCorrectOptionIds(prev => prev.filter(id => updated.some(o => o.id === id)));
   };
 
   const handleOptionTextChange = (index, val) => {
-    const updated = [...options];
-    updated[index].text = val;
-    setOptions(updated);
+    setOptions((prev) =>
+      prev.map((opt, idx) => (idx === index ? { ...opt, text: val } : opt))
+    );
   };
 
   const handleSubmit = async (e) => {
@@ -355,8 +375,8 @@ export const CreateQuestionBankModal = ({
       if (mode === 'new_version' && initialQuestion) {
         const targetId = initialQuestion.id || initialQuestion.item_id;
         const versionPayload = {
-          prompt: questionInput.prompt,
-          options: questionInput.options || [],
+          prompt: payload.prompt,
+          options: payload.options,
           answer_key: payload.answer_key,
           explanation: questionInput.explanation || undefined,
           change_log: changeLog.trim() || undefined,
@@ -468,8 +488,14 @@ export const CreateQuestionBankModal = ({
               </label>
               <select
                 value={questionType}
-                onChange={(e) => setQuestionType(e.target.value)}
-                className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                disabled={mode === 'new_version'}
+                onChange={(e) => {
+                  if (mode === 'new_version') return;
+                  setQuestionType(e.target.value);
+                }}
+                className={`w-full p-2.5 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 ${
+                  mode === 'new_version' ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-slate-50'
+                }`}
               >
                 <option value="single_choice">Trắc nghiệm một đáp án</option>
                 <option value="multiple_choice">Trắc nghiệm nhiều đáp án</option>
@@ -479,6 +505,11 @@ export const CreateQuestionBankModal = ({
                 <option value="image_upload" disabled>Tải ảnh (Sắp hỗ trợ)</option>
                 <option value="file_upload" disabled>Tải tệp (Sắp hỗ trợ)</option>
               </select>
+              {mode === 'new_version' && (
+                <p className="mt-1 text-[11px] font-medium text-slate-500">
+                  Dạng câu hỏi được cố định theo câu hỏi gốc khi tạo phiên bản mới.
+                </p>
+              )}
             </div>
 
             <div>
@@ -838,10 +869,8 @@ export const CreateQuestionBankModal = ({
               disabled={
                 isSubmitting ||
                 isLoadingDetail ||
-                (mode === 'new_version' && Boolean(answerMappingWarning) && (
-                  (questionType === 'single_choice' && !correctOptionId) ||
-                  (questionType === 'multiple_choice' && correctOptionIds.length === 0)
-                ))
+                (questionType === 'single_choice' && (!correctOptionId || !options.some(o => o.id === correctOptionId))) ||
+                (questionType === 'multiple_choice' && !correctOptionIds.some(id => options.some(o => o.id === id)))
               }
               className={`px-5 py-2 text-white text-xs font-black rounded-xl transition-colors flex items-center gap-2 shadow-sm disabled:opacity-50 ${
                 mode === 'new_version'

@@ -690,6 +690,86 @@ export const buildMultipleChoiceAnswerKey = (options, rawCorrectAnswers) => {
 };
 
 /**
+ * Xóa một lựa chọn theo chỉ mục, đánh lại ID tuần tự (opt_1..opt_n) và ánh xạ lại ID đáp án đúng.
+ * Nguyên tắc Fail-Closed: nếu xóa chính đáp án đúng thì xóa chọn (rỗng), KHÔNG tự động rơi về opt_1.
+ *
+ * @param {Array<{ id?: string, text?: string }>} options
+ * @param {number} indexToRemove
+ * @param {string} [correctOptionId='']
+ * @param {Array<string>} [correctOptionIds=[]]
+ * @returns {{
+ *   options: Array<{ id: string, text: string }>,
+ *   correctOptionId: string,
+ *   correctOptionIds: Array<string>,
+ *   removedCorrectSingle: boolean,
+ *   removedCorrectMultiple: boolean
+ * }}
+ */
+export const removeOptionAndRemapAnswers = (
+  options = [],
+  indexToRemove,
+  correctOptionId = '',
+  correctOptionIds = []
+) => {
+  const safeOptions = Array.isArray(options) ? options : [];
+  const safeMultiple = Array.isArray(correctOptionIds) ? correctOptionIds : [];
+
+  if (
+    safeOptions.length <= 2 ||
+    !Number.isInteger(indexToRemove) ||
+    indexToRemove < 0 ||
+    indexToRemove >= safeOptions.length
+  ) {
+    return {
+      options: safeOptions.map((opt, idx) => ({
+        id: opt?.id || `opt_${idx + 1}`,
+        text: typeof opt?.text === 'string' ? opt.text : (typeof opt === 'string' ? opt : '')
+      })),
+      correctOptionId: correctOptionId || '',
+      correctOptionIds: [...safeMultiple],
+      removedCorrectSingle: false,
+      removedCorrectMultiple: false
+    };
+  }
+
+  const removedOldId = safeOptions[indexToRemove]?.id || `opt_${indexToRemove + 1}`;
+  const idMap = new Map();
+  const updatedOptions = [];
+
+  for (let i = 0; i < safeOptions.length; i += 1) {
+    if (i === indexToRemove) continue;
+    const opt = safeOptions[i];
+    const oldId = opt?.id || `opt_${i + 1}`;
+    const newId = `opt_${updatedOptions.length + 1}`;
+    idMap.set(String(oldId), newId);
+    updatedOptions.push({
+      id: newId,
+      text: typeof opt?.text === 'string' ? opt.text : (typeof opt === 'string' ? opt : '')
+    });
+  }
+
+  const removedCorrectSingle = Boolean(correctOptionId && String(correctOptionId) === String(removedOldId));
+  const nextCorrectOptionId = correctOptionId ? (idMap.get(String(correctOptionId)) || '') : '';
+
+  const removedCorrectMultiple = safeMultiple.some((id) => String(id) === String(removedOldId));
+  const nextCorrectOptionIds = [];
+  for (const id of safeMultiple) {
+    const mapped = idMap.get(String(id));
+    if (mapped && !nextCorrectOptionIds.includes(mapped)) {
+      nextCorrectOptionIds.push(mapped);
+    }
+  }
+
+  return {
+    options: updatedOptions,
+    correctOptionId: nextCorrectOptionId,
+    correctOptionIds: nextCorrectOptionIds,
+    removedCorrectSingle,
+    removedCorrectMultiple
+  };
+};
+
+/**
  * Chuyển đổi dữ liệu câu hỏi bất kỳ sang Question Bank Payload hợp lệ
  * @param {Object} input
  * @param {Object} contextOptions { role: 'teacher'|'admin', defaultSubject, defaultGrade, defaultDifficulty, defaultVisibility, metadata }
@@ -779,12 +859,26 @@ export const toQuestionBankPayload = (input = {}, contextOptions = {}) => {
   if (qType === 'single_choice') {
     const rawOpts = input.options || input.options_json || [];
     options = normalizeOptionsToStableIds(rawOpts);
-    const rawAnswer = input.correct_answer !== undefined ? input.correct_answer : (input.answer_key?.correct_option_id || input.correct_answer_key?.correct_answer);
+    const rawAnswer =
+      input.correct_answer !== undefined
+        ? input.correct_answer
+        : (
+            input.answer_key?.correct_option_id ??
+            input.answer_key?.correct_answers?.correct_option_id ??
+            input.correct_answer_key?.correct_answer
+          );
     answerKey = buildSingleChoiceAnswerKey(options, rawAnswer);
   } else if (qType === 'multiple_choice') {
     const rawOpts = input.options || input.options_json || [];
     options = normalizeOptionsToStableIds(rawOpts);
-    const rawAnswers = input.correct_answers || input.correct_answers_json || input.answer_key?.correct_option_ids || input.correct_answer_key?.accepted_answers || input.correct_answer;
+    const rawAnswers =
+      input.correct_answers ||
+      input.correct_answers_json ||
+      input.answer_key?.correct_option_ids ||
+      input.answer_key?.correct_answers?.correct_option_ids ||
+      (Array.isArray(input.answer_key?.correct_answers) ? input.answer_key.correct_answers : null) ||
+      input.correct_answer_key?.accepted_answers ||
+      input.correct_answer;
     answerKey = buildMultipleChoiceAnswerKey(options, rawAnswers);
   } else if (qType === 'fill_blank') {
     let answers = [];
@@ -891,7 +985,10 @@ export const transformQuestionBankToAcademicExercise = (item, version, answerKey
   const ca = answerKey?.correct_answers;
 
   if (qType === 'single_choice') {
-    const correctOptId = ca?.correct_option_id || (typeof ca === 'string' ? ca : '');
+    const correctOptId =
+      ca?.correct_option_id ||
+      answerKey?.correct_option_id ||
+      (typeof ca === 'string' ? ca : '');
     if (!correctOptId) {
       throw new Error('Không thể xác định đáp án đúng từ phiên bản Question Bank. Không được phép giao bài.');
     }
@@ -912,7 +1009,11 @@ export const transformQuestionBankToAcademicExercise = (item, version, answerKey
       case_sensitive: Boolean(answerKey?.case_sensitive)
     };
   } else if (qType === 'multiple_choice') {
-    const correctOptIds = Array.isArray(ca?.correct_option_ids) ? ca.correct_option_ids : (Array.isArray(ca) ? ca : []);
+    const correctOptIds = Array.isArray(ca?.correct_option_ids)
+      ? ca.correct_option_ids
+      : Array.isArray(answerKey?.correct_option_ids)
+        ? answerKey.correct_option_ids
+        : (Array.isArray(ca) ? ca : []);
     if (!correctOptIds || correctOptIds.length === 0) {
       throw new Error('Không thể xác định danh sách đáp án đúng từ phiên bản Question Bank. Không được phép giao bài.');
     }
@@ -1029,6 +1130,7 @@ export default {
   buildSingleChoiceAnswerKey,
   buildMultipleChoiceAnswerKey,
   resolveQuestionBankAnswerKey,
+  removeOptionAndRemapAnswers,
   transformQuestionBankToAcademicExercise
 };
 
