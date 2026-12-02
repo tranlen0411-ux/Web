@@ -102,6 +102,9 @@ jobs:
       - name: Run Question Bank Node Security Tests (13 cases)
         run: node tests/question_bank_student_security_p29k.test.mjs
 
+      - name: Run Question Bank Frontend Safety Regression Tests
+        run: node --test tests/question_bank_frontend_safety_regression.test.mjs
+
       - name: Setup Deno 2.9.6
         uses: denoland/setup-deno@v2
         with:
