@@ -9,6 +9,7 @@ import {
   handleQuestionBankRequest,
   RouterDependencies,
 } from './router.ts';
+import { validateCreateVersionPayload } from './validation.ts';
 import {
   CallerAuthClient,
   ProfileQueryClient,
@@ -16,6 +17,80 @@ import {
   RpcClient,
   UserFacingQuestionBankRpc,
 } from './authMiddleware.ts';
+
+// Choice-reference regression: no network or database writes.
+Deno.test('QB-V2-VAL - rejects stale, malformed, empty, and conflicting choice answers', () => {
+  const options = [
+    { id: 'opt_1', text: '4' },
+    { id: 'opt_2', text: '5' },
+    { id: 'opt_3', text: '6' },
+  ];
+  const check = (answer_key: Record<string, unknown>, choices: unknown = options) =>
+    validateCreateVersionPayload({ prompt: '2 + 3 = ?', options: choices, answer_key });
+
+  // Valid single_choice & multiple_choice (flat and nested)
+  assertStrictEquals(check({ correct_option_id: 'opt_2' }).valid, true);
+  assertStrictEquals(check({ correct_answers: { correct_option_id: 'opt_2' } }).valid, true);
+  assertStrictEquals(check({ correct_option_ids: ['opt_1', 'opt_2'] }).valid, true);
+  assertStrictEquals(check({ correct_answers: { correct_option_ids: ['opt_1', 'opt_3'] } }).valid, true);
+
+  // Stale / deleted option reference (e.g. opt_4 after removing an option)
+  assertStrictEquals(check({ correct_option_id: 'opt_4' }).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_99' }).valid, false);
+  assertStrictEquals(check({ correct_answers: { correct_option_id: 'opt_99' } }).valid, false);
+  assertStrictEquals(check({ correct_option_ids: ['opt_2', 'opt_99'] }).valid, false);
+
+  // Empty, non-string, or duplicate correct_option_ids
+  assertStrictEquals(check({ correct_option_id: '' }).valid, false);
+  assertStrictEquals(check({ correct_option_ids: [] }).valid, false);
+  assertStrictEquals(check({ correct_option_ids: ['opt_1', 'opt_1'] }).valid, false);
+
+  // Conflicting answer key styles
+  assertStrictEquals(check({ correct_option_id: 'opt_1', correct_option_ids: ['opt_2'] }).valid, false);
+  assertStrictEquals(check({ correct_answers: { correct_option_id: 'opt_1', correct_option_ids: ['opt_2'] } }).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1', correct_answers: { correct_option_id: 'opt_99' } }).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1', correct_answers: ['4'] }).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1', correct_answer: 'opt_2' }).valid, false);
+
+  // Duplicate, empty, or malformed options
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, [{ id: 'opt_1', text: '4' }, { id: 'opt_1', text: '5' }]).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, [{ id: 'opt_1', text: '4' }, { id: ' opt_1 ', text: '5' }]).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, [{ id: '', text: '4' }, { id: 'opt_2', text: '5' }]).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, [{ id: 'opt_1', text: '   ' }, { id: 'opt_2', text: '5' }]).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, [{ id: 'opt_1', text: '4' }]).valid, false);
+  assertStrictEquals(check({ correct_option_id: 'opt_1' }, null).valid, false);
+
+  // Existing V1 non-choice (fill_blank, short_answer, essay) and simplified test contracts must remain supported
+  assertStrictEquals(check({ correct_answers: ['5'] }, []).valid, true);
+  assertStrictEquals(check({}, []).valid, true);
+  assertStrictEquals(check({ a: 1 }, undefined).valid, true);
+});
+
+Deno.test('QB-V2-VAL-ROUTE - POST /qb/questions/:id/versions blocks stale choice answer before RPC', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: VALID_USER_ID });
+  const mockRpc = createMockRpcClient();
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/questions/${VALID_ITEM_ID}/versions`, {
+    method: 'POST',
+    body: {
+      prompt: '2 + 3 = ?',
+      options: [
+        { id: 'opt_1', text: '5' },
+        { id: 'opt_2', text: '6' },
+        { id: 'opt_3', text: '7' },
+      ],
+      answer_key: { correct_option_id: 'opt_4' },
+    },
+  });
+  const res = await handleQuestionBankRequest(req, deps);
+
+  assertStrictEquals(res.status, 400);
+  const body = await res.json();
+  assertStrictEquals(body.success, false);
+  assertStrictEquals(body.error_code, 'INVALID_INPUT');
+  assertStrictEquals(mockRpc.calls.length, 0);
+});
 
 // ----------------------------------------------------------------------------
 // Test Fixtures & Constants
