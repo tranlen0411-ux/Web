@@ -339,6 +339,107 @@ export function normalizeQuestionBankItemToCompetitionQuestion(input, order = 1)
 }
 
 /**
+ * Normalizes a published public_template summary item (from listQuestions) into a safe
+ * client-side Competition reference WITHOUT exposing answer_key or current draft versions.
+ * Strictly requires status === 'published', visibility in ('public_template', 'public'),
+ * and an explicit published_version_id (or display_version_id if published_version_id omitted).
+ *
+ * @param {Object} item
+ * @param {number} [order=1]
+ * @returns {Object} Safe Competition Question reference with _bankRef and _isLockedPublicTemplate
+ */
+export function normalizePublicTemplateItemToCompetitionRef(item, order = 1) {
+  if (!item || typeof item !== 'object') {
+    throw new Error('Dữ liệu câu hỏi mẫu công khai không hợp lệ.');
+  }
+
+  const itemId = typeof item.id === 'string' ? item.id.trim() : '';
+  if (!itemId) {
+    throw new Error('Câu hỏi mẫu công khai thiếu mã định danh (item ID).');
+  }
+
+  if (item.status !== 'published') {
+    throw new Error('Câu hỏi mẫu công khai hiện không ở trạng thái đã xuất bản.');
+  }
+
+  const vis = item.visibility;
+  if (vis !== 'public_template' && vis !== 'public') {
+    throw new Error('Chỉ có thể chọn trực tiếp câu hỏi ở chế độ mẫu công khai (public_template).');
+  }
+
+  const publishedVersionId = typeof item.published_version_id === 'string' && item.published_version_id.trim()
+    ? item.published_version_id.trim()
+    : (typeof item.display_version_id === 'string' && item.display_version_id.trim()
+      ? item.display_version_id.trim()
+      : null);
+
+  if (!publishedVersionId) {
+    throw new Error('Câu hỏi mẫu công khai chưa có phiên bản xuất bản chính thức (published_version_id).');
+  }
+
+  const rawType = item.question_type || 'single_choice';
+  if (rawType !== 'single_choice' && rawType !== 'multiple_choice' && rawType !== 'fill_blank' && rawType !== 'short_answer') {
+    throw new Error(`Loại câu hỏi "${rawType}" chưa được hỗ trợ trong Đấu trường.`);
+  }
+  const canonicalType = (rawType === 'fill_blank' || rawType === 'short_answer') ? 'short_answer' : rawType;
+
+  const promptText = String(item.prompt || item.title || '').trim();
+  if (!promptText) {
+    throw new Error('Nội dung câu hỏi mẫu công khai không được để trống.');
+  }
+
+  const rawPoints = item.points;
+  const points = parseFloat(rawPoints) > 0 ? parseFloat(rawPoints) : 10.00;
+  const rawTime = item.time_limit_seconds;
+  const timeLimit = (parseInt(rawTime, 10) >= 5 && parseInt(rawTime, 10) <= 600)
+    ? parseInt(rawTime, 10)
+    : 30;
+
+  let cleanOptions = [];
+  if (canonicalType !== 'short_answer') {
+    const rawOptions = Array.isArray(item.options) && item.options.length > 0
+      ? item.options
+      : (Array.isArray(item.options_json) ? item.options_json : []);
+
+    if (rawOptions.length < 2) {
+      throw new Error('Câu hỏi mẫu trắc nghiệm yêu cầu ít nhất 2 phương án lựa chọn.');
+    }
+
+    cleanOptions = rawOptions.map((rawOpt, idx) => {
+      const norm = normalizeOption(rawOpt, idx);
+      if (!norm.text) {
+        throw new Error(`Phương án lựa chọn thứ ${idx + 1} của câu hỏi mẫu bị trống.`);
+      }
+      return { id: norm.id, text: norm.text };
+    });
+  }
+
+  return {
+    question_order: order,
+    question_text: promptText,
+    question_type: canonicalType,
+    points,
+    time_limit_seconds: timeLimit,
+    options: cleanOptions,
+    correct_answer: null,
+    _sourceBankId: itemId,
+    _isLockedPublicTemplate: true,
+    _bankRef: {
+      source_type: 'public_template',
+      item_id: itemId,
+      version_id: publishedVersionId,
+    },
+  };
+}
+
+/**
+ * Checks whether any question in list requires Server-Side Public Template resolution.
+ */
+export function hasLockedPublicTemplateQuestions(questions = []) {
+  return Array.isArray(questions) && questions.some((q) => Boolean(q?._isLockedPublicTemplate && q?._bankRef));
+}
+
+/**
  * Normalizes an imported Excel row into canonical Competition question format.
  * Supports: single_choice, multiple_choice, fill_blank.
  *
@@ -515,6 +616,9 @@ export function sanitizeQuestionsForCreation(questions = []) {
     throw new Error(`Số lượng câu hỏi (${questions.length}) vượt quá giới hạn tối đa ${MAX_COMPETITION_QUESTIONS} câu.`);
   }
   return questions.map((q, idx) => {
+    if (q?._isLockedPublicTemplate || q?._bankRef) {
+      throw new Error(`Câu hỏi số ${idx + 1} là mẫu công khai đã khóa đáp án — phải được khởi tạo qua máy chủ BFF.`);
+    }
     let qType = q.question_type;
     if (qType === 'fill_blank') {
       qType = 'short_answer';
@@ -716,6 +820,41 @@ export function sanitizeQuestionsForCreation(questions = []) {
       options,
       correct_answer: correctAnswer,
       ...(q.explanation ? { explanation: String(q.explanation).trim() } : {})
+    };
+  });
+}
+
+/**
+ * Builds payload for BFF POST /qb/competition/create-session when session includes
+ * locked public_template references alongside inline/Excel/own questions.
+ */
+export function buildCompetitionCreateSessionPayload(questions = []) {
+  if (!Array.isArray(questions)) return [];
+  if (questions.length > MAX_COMPETITION_QUESTIONS) {
+    throw new Error(`Số lượng câu hỏi (${questions.length}) vượt quá giới hạn tối đa ${MAX_COMPETITION_QUESTIONS} câu.`);
+  }
+
+  return questions.map((q, idx) => {
+    const order = idx + 1;
+    if (q?._isLockedPublicTemplate && q?._bankRef) {
+      const points = parseFloat(q.points) > 0 ? parseFloat(q.points) : 10.00;
+      const parsedTime = parseInt(q.time_limit_seconds, 10);
+      const timeLimit = (parsedTime >= 5 && parsedTime <= 600) ? parsedTime : 30;
+      return {
+        source_type: 'public_template',
+        question_order: order,
+        item_id: q._bankRef.item_id,
+        version_id: q._bankRef.version_id,
+        points,
+        time_limit_seconds: timeLimit,
+      };
+    }
+
+    const sanitizedInline = sanitizeQuestionsForCreation([q])[0];
+    return {
+      ...sanitizedInline,
+      source_type: 'inline',
+      question_order: order,
     };
   });
 }

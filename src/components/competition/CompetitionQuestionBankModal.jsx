@@ -16,11 +16,15 @@ import {
   Tag,
   ChevronLeft,
   ChevronRight,
-  Plus
+  Plus,
+  Globe,
+  Lock
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { listQuestions, getQuestionAuthoringDetail } from '../../services/questionBankService.js';
 import {
   normalizeQuestionBankItemToCompetitionQuestion,
+  normalizePublicTemplateItemToCompetitionRef,
   isDuplicateQuestion,
   MAX_COMPETITION_QUESTIONS
 } from '../../utils/competitionQuestionAdapters.js';
@@ -48,8 +52,13 @@ export function CompetitionQuestionBankModal({
   onClose,
   onImportQuestions,
   existingQuestions = [],
-  maxAllowed = MAX_COMPETITION_QUESTIONS
+  maxAllowed = MAX_COMPETITION_QUESTIONS,
+  currentUserId: propUserId,
+  currentUserRole: propUserRole
 }) {
+  const { user: authUser, profile: authProfile } = useAuth();
+  const effectiveUserId = propUserId ?? authUser?.id ?? null;
+  const effectiveUserRole = propUserRole ?? authProfile?.role ?? null;
   const [questions, setQuestions] = useState([]);
   const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
@@ -177,9 +186,28 @@ export function CompetitionQuestionBankModal({
     setError(null);
 
     try {
-      // 1. Fetch full authoring detail for each selected question using Promise.allSettled
+      // 1. Fetch full authoring detail ONLY for own/Admin items; public templates of other authors
+      //    NEVER call authoring detail and NEVER expose answer_key to browser state.
       const results = await Promise.allSettled(
-        selectedItems.map((item) => getQuestionAuthoringDetail(item.id, item.current_version_id))
+        selectedItems.map((item) => {
+          const isAdmin = effectiveUserRole === 'admin';
+          const isOwnItem = Boolean(
+            effectiveUserId &&
+            item?.author_id &&
+            String(item.author_id) === String(effectiveUserId)
+          );
+
+          if (isAdmin || isOwnItem) {
+            const targetVersionId = item.status === 'published'
+              ? (item.published_version_id || item.display_version_id || item.current_version_id)
+              : item.current_version_id;
+            return getQuestionAuthoringDetail(item.id, targetVersionId);
+          }
+
+          return Promise.resolve().then(() => ({
+            __lockedPublicTemplateRef: normalizePublicTemplateItemToCompetitionRef(item, 1)
+          }));
+        })
       );
 
       const failedItems = [];
@@ -188,18 +216,22 @@ export function CompetitionQuestionBankModal({
       for (let i = 0; i < results.length; i++) {
         const res = results[i];
         const item = selectedItems[i];
-        if (res.status === 'rejected' || !res.value || (!res.value.item && !res.value.version)) {
+        if (
+          res.status === 'rejected' ||
+          !res.value ||
+          (!res.value.__lockedPublicTemplateRef && !res.value.item && !res.value.version)
+        ) {
           const promptLabel = item.title || item.prompt || `Câu #${i + 1}`;
-          const reason = res.reason?.message || 'Không thể lấy thông tin chi tiết tác giả.';
+          const reason = res.reason?.message || 'Không thể lấy thông tin chi tiết câu hỏi hoặc câu hỏi không còn quyền truy cập.';
           failedItems.push(`"${promptLabel}" (${reason})`);
         } else {
           successfulDetails.push({ detail: res.value, originalItem: item });
         }
       }
 
-      // FAIL CLOSED: If ANY selected question failed to fetch valid authoring detail, reject whole batch
+      // FAIL CLOSED: If ANY selected question failed validation or access check, reject whole batch
       if (failedItems.length > 0) {
-        throw new Error(`Không thể lấy chi tiết tác giả cho ${failedItems.length} câu hỏi đã chọn:\n- ${failedItems.join('\n- ')}`);
+        throw new Error(`Không thể thêm ${failedItems.length} câu hỏi đã chọn vào Đấu trường:\n- ${failedItems.join('\n- ')}`);
       }
 
       // 2. Normalize questions and run Post-Normalization Duplicate Check
@@ -207,7 +239,9 @@ export function CompetitionQuestionBankModal({
       for (let i = 0; i < successfulDetails.length; i++) {
         const { detail } = successfulDetails[i];
         const nextOrder = existingQuestions.length + normalizedList.length + 1;
-        const normalizedQ = normalizeQuestionBankItemToCompetitionQuestion(detail, nextOrder);
+        const normalizedQ = detail.__lockedPublicTemplateRef
+          ? { ...detail.__lockedPublicTemplateRef, question_order: nextOrder }
+          : normalizeQuestionBankItemToCompetitionQuestion(detail, nextOrder);
 
         // Run isDuplicateQuestion against existingQuestions + already normalized items in this batch
         const allChecked = [...existingQuestions, ...normalizedList];
@@ -381,6 +415,10 @@ export function CompetitionQuestionBankModal({
               const isAlreadyAdded = isDuplicateQuestion({ _sourceBankId: item.id, question_text: item.prompt || item.title }, existingQuestions);
               const promptText = item.prompt || item.title || '(Không có nội dung)';
               const rawOpts = item.options || item.options_json || [];
+              const isPublicTemplateFromOther =
+                effectiveUserRole !== 'admin' &&
+                (!effectiveUserId || !item.author_id || String(item.author_id) !== String(effectiveUserId)) &&
+                (item.visibility === 'public_template' || item.visibility === 'public');
 
               return (
                 <div
@@ -440,6 +478,12 @@ export function CompetitionQuestionBankModal({
                         {item.difficulty && DIFFICULTY_LABELS[item.difficulty] && (
                           <span className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${DIFFICULTY_LABELS[item.difficulty].color}`}>
                             {DIFFICULTY_LABELS[item.difficulty].label}
+                          </span>
+                        )}
+                        {isPublicTemplateFromOther && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[11px]">
+                            <Globe className="w-3 h-3" />
+                            Mẫu công khai (Đáp án bảo mật)
                           </span>
                         )}
                         {isAlreadyAdded && (
