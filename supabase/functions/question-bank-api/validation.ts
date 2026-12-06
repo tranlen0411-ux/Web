@@ -193,6 +193,82 @@ export function validateCreateQuestionPayload(
 }
 
 // ----------------------------------------------------------------------------
+// Choice Answer Reference Integrity Helper (Create Version V2)
+// Only enforces referential integrity for explicitly choice-shaped keys.
+// Non-choice payloads keep their existing contract; version payload has no question_type.
+// ----------------------------------------------------------------------------
+function validateChoiceAnswerReferences(payload: Record<string, unknown>): string | null {
+  const key = payload.answer_key;
+  if (!isPlainObject(key)) return null; // Existing required-field validation handles this.
+
+  const hasTopAnswersObj = Object.hasOwn(key, 'correct_answers');
+  const nested = isPlainObject(key.correct_answers) ? key.correct_answers : null;
+
+  const hasTopSingle = Object.hasOwn(key, 'correct_option_id');
+  const hasNestedSingle = Boolean(nested && Object.hasOwn(nested, 'correct_option_id'));
+  const hasTopMultiple = Object.hasOwn(key, 'correct_option_ids');
+  const hasNestedMultiple = Boolean(nested && Object.hasOwn(nested, 'correct_option_ids'));
+
+  const hasSingle = hasTopSingle || hasNestedSingle;
+  const hasMultiple = hasTopMultiple || hasNestedMultiple;
+
+  if (!hasSingle && !hasMultiple) return null;
+  if (hasSingle && hasMultiple) {
+    return 'Không được gửi đồng thời đáp án đơn và đáp án nhiều lựa chọn.';
+  }
+  if ((hasTopSingle || hasTopMultiple) && hasTopAnswersObj) {
+    return 'Không được gửi đồng thời khóa đáp án phẳng và khóa correct_answers.';
+  }
+
+  const hasConflictingTextKey =
+    Object.hasOwn(key, 'correct_answer') ||
+    Object.hasOwn(key, 'accepted_answers') ||
+    Boolean(nested && (Object.hasOwn(nested, 'correct_answer') || Object.hasOwn(nested, 'accepted_answers')));
+  if (hasConflictingTextKey) {
+    return 'Không được gửi đồng thời khóa đáp án trắc nghiệm và khóa đáp án dạng chữ.';
+  }
+
+  if (!Array.isArray(payload.options) || payload.options.length < 2) {
+    return 'Câu hỏi trắc nghiệm phải có ít nhất hai lựa chọn.';
+  }
+
+  const ids = new Set<string>();
+  const trimmedIds = new Set<string>();
+  for (const rawOption of payload.options) {
+    if (
+      !isPlainObject(rawOption) ||
+      typeof rawOption.id !== 'string' ||
+      rawOption.id.trim() === '' ||
+      typeof rawOption.text !== 'string' ||
+      rawOption.text.trim() === ''
+    ) {
+      return 'Mỗi lựa chọn phải có id và text là chuỗi không rỗng.';
+    }
+    const normalizedId = rawOption.id.trim();
+    if (ids.has(rawOption.id) || trimmedIds.has(normalizedId)) {
+      return 'ID lựa chọn bị trùng.';
+    }
+    ids.add(rawOption.id);
+    trimmedIds.add(normalizedId);
+  }
+
+  const rawIds = hasSingle
+    ? [hasTopSingle ? key.correct_option_id : nested?.correct_option_id]
+    : (hasTopMultiple ? key.correct_option_ids : nested?.correct_option_ids);
+
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length === 0 ||
+    rawIds.some((id) => typeof id !== 'string' || !ids.has(id)) ||
+    new Set(rawIds).size !== rawIds.length
+  ) {
+    return 'Đáp án đúng phải tham chiếu tới ID lựa chọn tồn tại và không trùng lặp.';
+  }
+
+  return null;
+}
+
+// ----------------------------------------------------------------------------
 // 2. Create Version Payload Validation
 // ----------------------------------------------------------------------------
 const CREATE_VERSION_ALLOWED_KEYS = new Set([
@@ -239,6 +315,11 @@ export function validateCreateVersionPayload(
 
   if (!isPlainObject(payload.answer_key)) {
     return { valid: false, errorCode: 'INVALID_INPUT', errorMessage: 'Đáp án (answer_key) là bắt buộc và phải là JSON plain object.' };
+  }
+
+  const choiceError = validateChoiceAnswerReferences(payload);
+  if (choiceError) {
+    return { valid: false, errorCode: 'INVALID_INPUT', errorMessage: choiceError };
   }
 
   return { valid: true, sanitizedData: payload };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -18,6 +18,7 @@ import {
   Check
 } from 'lucide-react';
 import { getQuestionAuthoringDetail } from '../../../services/questionBankService';
+import { resolveQuestionBankAnswerKey } from '../../../utils/questionBankAdapters';
 
 const DIFFICULTY_LABELS = {
   easy: { label: 'Nhận biết', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -94,14 +95,21 @@ export const QuestionVersionDetailModal = ({
     }
   }, [isOpen, itemId, versionId]);
 
-  if (!isOpen || typeof document === 'undefined') return null;
-
   const itemMeta = detailData?.item || item || {};
   const versionDetail = detailData?.version || version || {};
   const answerKey = detailData?.answer_key || null;
+  const qType = versionDetail.question_type || itemMeta.question_type || 'single_choice';
+  const isTextAnswerType = qType === 'fill_blank' || qType === 'short_answer';
+
+  const resolvedAnswer = useMemo(() => {
+    const opts = Array.isArray(versionDetail.options) ? versionDetail.options : [];
+    return resolveQuestionBankAnswerKey(answerKey, opts, qType);
+  }, [answerKey, versionDetail.options, qType]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const diffInfo = DIFFICULTY_LABELS[itemMeta.difficulty] || { label: itemMeta.difficulty || 'Chưa phân loại', color: 'bg-slate-100 text-slate-700 border-slate-200' };
-  const typeLabel = TYPE_LABELS[versionDetail.question_type || itemMeta.question_type] || versionDetail.question_type || itemMeta.question_type || 'Trắc nghiệm';
+  const typeLabel = TYPE_LABELS[qType] || qType || 'Trắc nghiệm';
   const visInfo = VISIBILITY_LABELS[itemMeta.visibility] || { label: itemMeta.visibility || 'Cá nhân', color: 'text-slate-500 bg-slate-100' };
   const VisIcon = visInfo.icon || Lock;
 
@@ -122,12 +130,12 @@ export const QuestionVersionDetailModal = ({
   };
 
   const isOptionCorrect = (optId) => {
-    if (!answerKey || !optId) return false;
-    if (answerKey.correct_option_id) {
-      return String(answerKey.correct_option_id) === String(optId);
+    if (!resolvedAnswer || !resolvedAnswer.isValid || !optId) return false;
+    if (resolvedAnswer.correctOptionId && String(resolvedAnswer.correctOptionId) === String(optId)) {
+      return true;
     }
-    if (Array.isArray(answerKey.correct_option_ids)) {
-      return answerKey.correct_option_ids.map(String).includes(String(optId));
+    if (Array.isArray(resolvedAnswer.correctOptionIds) && resolvedAnswer.correctOptionIds.map(String).includes(String(optId))) {
+      return true;
     }
     return false;
   };
@@ -297,15 +305,28 @@ export const QuestionVersionDetailModal = ({
                 </div>
               )}
 
+              {/* CẢNH BÁO ÁNH XẠ ĐÁP ÁN KHÔNG HỢP LỆ (FAIL-CLOSED) */}
+              {detailData && !resolvedAnswer.isValid && resolvedAnswer.warningMessage && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-xs text-amber-950 font-bold flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <span className="block font-black text-amber-900 mb-0.5">Cảnh báo ánh xạ đáp án:</span>
+                    <span>{resolvedAnswer.warningMessage}</span>
+                  </div>
+                </div>
+              )}
+
               {/* ĐÁP ÁN ĐÚNG CHO DẠNG ĐIỀN KHUYẾT / TRẢ LỜI NGẮN */}
-              {answerKey && Array.isArray(answerKey.correct_answers) && answerKey.correct_answers.length > 0 && (
+              {isTextAnswerType && (resolvedAnswer.fillBlankAnswer || resolvedAnswer.shortAnswer) && (
                 <div className="space-y-2">
                   <label className="block text-xs font-black text-slate-700 uppercase tracking-wider">
                     Đáp án đúng (Điền khuyết / Trả lời ngắn)
                   </label>
                   <div className="p-3.5 rounded-2xl bg-emerald-50 border-2 border-emerald-300 text-xs sm:text-sm font-black text-emerald-900 flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>{answerKey.correct_answers.join(' | ')}</span>
+                    <span>
+                      {resolvedAnswer.fillBlankAnswer || resolvedAnswer.shortAnswer}
+                    </span>
                   </div>
                 </div>
               )}
