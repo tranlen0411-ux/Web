@@ -398,6 +398,20 @@ export async function handleQuestionBankRequest(
         );
       }
 
+      // Defense-in-Depth BOLA/IDOR Guard: Giáo viên chỉ được đọc chi tiết soạn thảo của chính mình
+      if (actorRole !== 'admin') {
+        const itemAuthorId = typeof mapped.data.item.author_id === 'string'
+          ? mapped.data.item.author_id.trim()
+          : '';
+        if (!itemAuthorId || itemAuthorId !== callerId) {
+          return createErrorResponse(
+            403,
+            'FORBIDDEN',
+            'Bạn không có quyền xem chi tiết soạn thảo câu hỏi của người khác.'
+          );
+        }
+      }
+
       return createSuccessResponse(mapped.data, 200);
     }
 

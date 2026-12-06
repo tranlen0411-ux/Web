@@ -968,7 +968,7 @@ Deno.test('RT-28 - RPC4 rpc_qb_get_authoring_detail thành công (Projection AUT
     data: {
       success: true,
       projection: 'AUTHORING_SAFE',
-      item: { id: VALID_ITEM_ID, title: 'Teacher Detail' },
+      item: { id: VALID_ITEM_ID, author_id: VALID_USER_ID, title: 'Teacher Detail' },
       version: { id: VALID_VERSION_ID, prompt: 'Teacher Prompt' },
       answer_key: { correct_answer: 'Detailed Key' },
     },
@@ -2780,5 +2780,191 @@ Deno.test('RT-VH-13 - NULL p_item_id -> DB RPC returns INVALID_INPUT -> 400 INVA
   assertStrictEquals(mockRpc.calls[0].name, 'rpc_qb_list_versions');
 });
 
+// ============================================================================
+// QB-RBAC — DEFENSE-IN-DEPTH AUTHORING BOLA / IDOR REGRESSION TESTS
+// ============================================================================
 
+Deno.test('QB-RBAC-01 - Teacher B requests Admin private item authoring -> BFF Defense-in-Depth blocks with 403 even if RPC returned 200', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const ADMIN_ID = 'ff453349-2315-4440-bd6a-87a17c734bfe';
+  const ADMIN_ITEM_ID = '2762d1a0-a1b4-461a-8f67-1b739e65f832';
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      projection: 'AUTHORING_SAFE',
+      item: {
+        id: ADMIN_ITEM_ID,
+        author_id: ADMIN_ID,
+        status: 'published',
+        visibility: 'private',
+      },
+      version: {
+        id: 'fb128236-7ea3-46e7-9d95-f3b3656c83b1',
+        prompt: 'Secret Admin prompt',
+        options: [{ id: 'opt_2', text: '5' }],
+      },
+      answer_key: {
+        correct_answers: { correct_option_id: 'opt_2' },
+      },
+    },
+  });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/authoring/questions/${ADMIN_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  await assertErrorResponse(
+    res,
+    403,
+    'FORBIDDEN',
+    'Bạn không có quyền xem chi tiết soạn thảo câu hỏi của người khác.',
+    ['answer_key', 'correct_option_id', 'Secret Admin prompt', 'opt_2']
+  );
+  assertStrictEquals(mockRpc.calls.length, 1);
+  assertStrictEquals(mockRpc.calls[0].name, 'rpc_qb_get_authoring_detail');
+});
+
+Deno.test('QB-RBAC-02 - Teacher requests item with missing/null author_id -> BFF fail-closed 403 FORBIDDEN', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      projection: 'AUTHORING_SAFE',
+      item: { id: VALID_ITEM_ID, author_id: null, visibility: 'private' },
+      version: { id: VALID_VERSION_ID, prompt: 'Orphan secret' },
+      answer_key: { correct_answers: { correct_option_id: 'opt_1' } },
+    },
+  });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/authoring/questions/${VALID_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  await assertErrorResponse(
+    res,
+    403,
+    'FORBIDDEN',
+    'Bạn không có quyền xem chi tiết soạn thảo câu hỏi của người khác.',
+    ['answer_key', 'Orphan secret']
+  );
+});
+
+Deno.test('QB-RBAC-03 - Teacher B requests own item authoring detail -> 200 OK', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      projection: 'AUTHORING_SAFE',
+      item: {
+        id: VALID_ITEM_ID,
+        author_id: TEACHER_B_ID,
+        status: 'draft',
+        visibility: 'private',
+      },
+      version: { id: VALID_VERSION_ID, prompt: '2 + 3 = ?' },
+      answer_key: { correct_answers: { correct_option_id: 'opt_2' } },
+    },
+  });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/authoring/questions/${VALID_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  const data = await assertSuccessResponse<{
+    projection: string;
+    item: { author_id: string };
+    answer_key: { correct_answers: { correct_option_id: string } };
+  }>(res, 200);
+  assertStrictEquals(data.projection, 'AUTHORING_SAFE');
+  assertStrictEquals(data.item.author_id, TEACHER_B_ID);
+  assertStrictEquals(data.answer_key.correct_answers.correct_option_id, 'opt_2');
+});
+
+Deno.test('QB-RBAC-04 - Admin requests authoring detail of Admin/managed item -> 200 OK', async () => {
+  const ADMIN_ID = 'ff453349-2315-4440-bd6a-87a17c734bfe';
+  const OTHER_TEACHER_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const mockAuth = createMockAuthDeps({ role: 'admin', userId: ADMIN_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      projection: 'AUTHORING_SAFE',
+      item: {
+        id: VALID_ITEM_ID,
+        author_id: OTHER_TEACHER_ID,
+        status: 'published',
+        visibility: 'private',
+      },
+      version: { id: VALID_VERSION_ID, prompt: 'Admin managed view' },
+      answer_key: { correct_answers: { correct_option_id: 'opt_2' } },
+    },
+  });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/authoring/questions/${VALID_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  const data = await assertSuccessResponse<{ projection: string; version: { prompt: string } }>(res, 200);
+  assertStrictEquals(data.projection, 'AUTHORING_SAFE');
+  assertStrictEquals(data.version.prompt, 'Admin managed view');
+});
+
+Deno.test('QB-RBAC-05 - Student requests authoring detail -> 403 FORBIDDEN without RPC call', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'student', userId: VALID_USER_ID });
+  const mockRpc = createMockRpcClient({ data: { success: true } });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/authoring/questions/${VALID_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  await assertErrorResponse(
+    res,
+    403,
+    'FORBIDDEN',
+    'Học sinh không có quyền xem chi tiết soạn thảo câu hỏi.'
+  );
+  assertStrictEquals(mockRpc.calls.length, 0);
+});
+
+Deno.test('QB-RBAC-06 - Teacher B views public_template via safe preview endpoint without leaking answer_key or draft', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const PUBLIC_ITEM_ID = '11111111-1111-4111-8111-111111111111';
+  const PUBLISHED_VER_ID = '22222222-2222-4222-8222-222222222222';
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      id: PUBLIC_ITEM_ID,
+      code: 'QB-111111111111',
+      title: 'Public Math Template',
+      question_type: 'single_choice',
+      version_id: PUBLISHED_VER_ID,
+      version_number: 1,
+      prompt: '1 + 1 = ?',
+      prompt_media: [],
+      options: [
+        { id: 'opt_1', text: '2' },
+        { id: 'opt_2', text: '3' },
+      ],
+    },
+  });
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest(`https://example.test/qb/student/questions/${PUBLIC_ITEM_ID}`);
+  const res = await handleQuestionBankRequest(req, deps);
+
+  const data = await assertSuccessResponse<{
+    projection: string;
+    item: { id: string };
+    version: { id: string; prompt: string };
+  }>(res, 200);
+  assertStrictEquals(data.projection, 'STUDENT_SAFE');
+  assertStrictEquals(data.item.id, PUBLIC_ITEM_ID);
+  assertStrictEquals(data.version.id, PUBLISHED_VER_ID);
+  assertEquals('answer_key' in data, false);
+  assertStrictEquals(mockRpc.calls.length, 1);
+  assertStrictEquals(mockRpc.calls[0].name, 'rpc_qb_get_student_question');
+});
 
