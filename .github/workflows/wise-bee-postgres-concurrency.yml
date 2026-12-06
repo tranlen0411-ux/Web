@@ -38,21 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: wise_bee_r2_concurrency_ephemeral_db
-          POSTGRES_USER: wise_bee_ephemeral_admin
-          POSTGRES_PASSWORD: wise_bee_ci_ephemeral_password_only
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -U wise_bee_ephemeral_admin -d wise_bee_r2_concurrency_ephemeral_db"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -86,11 +71,43 @@ jobs:
       - name: Run R2-B3C static safety guards
         run: node tests/wise_bee_r2_b3c_concurrency.test.mjs --verify-static-only
 
+      - name: Start isolated PostgreSQL 16 container listening natively on port 55432
+        run: |
+          docker run -d --rm \
+            --name wise-bee-pg16-55432 \
+            -p 127.0.0.1:55432:55432 \
+            -e POSTGRES_DB=wise_bee_r2_concurrency_ephemeral_db \
+            -e POSTGRES_USER=wise_bee_ephemeral_admin \
+            -e POSTGRES_PASSWORD=wise_bee_ci_ephemeral_password_only \
+            -e PGPORT=55432 \
+            postgres:16-alpine \
+            postgres -c port=55432
+
+          for i in $(seq 1 30); do
+            if docker exec wise-bee-pg16-55432 pg_isready -h 127.0.0.1 -p 55432 -U wise_bee_ephemeral_admin -d wise_bee_r2_concurrency_ephemeral_db; then
+              SERVER_META=$(docker exec -e PGPASSWORD=wise_bee_ci_ephemeral_password_only wise-bee-pg16-55432 \
+                psql -h 127.0.0.1 -p 55432 -U wise_bee_ephemeral_admin -d wise_bee_r2_concurrency_ephemeral_db -tAc "SELECT inet_server_port(), current_database();" 2>/dev/null || true)
+              echo "Verified PostgreSQL 16 listening natively: ${SERVER_META}"
+              if [ "${SERVER_META}" = "55432|wise_bee_r2_concurrency_ephemeral_db" ]; then
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+
+          echo "::error::PostgreSQL 16 failed to become ready on internal port 55432"
+          docker logs wise-bee-pg16-55432 || true
+          exit 1
+
       - name: Run R2-B3C multi-session concurrency on isolated PostgreSQL 16 (port 55432)
         env:
           CONFIRM_EPHEMERAL_POSTGRES_RUN: APPROVED_BY_USER
           WISE_BEE_CI_POSTGRES_URL: postgresql://wise_bee_ephemeral_admin:wise_bee_ci_ephemeral_password_only@127.0.0.1:55432/wise_bee_r2_concurrency_ephemeral_db
         run: node tests/wise_bee_r2_b3c_concurrency.test.mjs
+
+      - name: Teardown isolated PostgreSQL 16 container
+        if: always()
+        run: docker rm -f wise-bee-pg16-55432 || true
 
       - name: Verify default production build keeps Gemini Live OFF
         run: npm run build
