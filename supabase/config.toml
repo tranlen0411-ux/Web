@@ -67,5 +67,8 @@ verify_jwt = false
 [functions.competition-capability-token-issuer]
 verify_jwt = false
 
+[functions.wise-bee-assistant]
+verify_jwt = false
+
 
 

@@ -480,14 +480,14 @@ test('Wise Bee R1 — Suite 5: Local Mock Visual Harness & Production Exclusion 
     assert.match(appCode, /window\.location\.pathname\.startsWith\('\/phase2-device-test'\)/);
     assert.match(
       appCode,
-      /const WiseBeeLauncher = import\.meta\.env\.DEV\s*\?\s*React\.lazy\(/
+      /const WiseBeeLauncher =\s*import\.meta\.env\.DEV\s*\|\|/
     );
     assert.match(
       appCode,
       /const WiseBeeLocalTestPage = import\.meta\.env\.DEV\s*\?\s*React\.lazy\(\(\) => import\('\.\/pages\/WiseBeeLocalTestPage'\)\)\s*:\s*null;/
     );
     assert.match(appCode, /\{import\.meta\.env\.DEV && WiseBeeLocalTestPage && \(/);
-    assert.match(appCode, /\{import\.meta\.env\.DEV && !isSpectator && !isLocalWiseBeeTest && WiseBeeLauncher && \(/);
+    assert.match(appCode, /isWiseBeeLauncherEnabled && !isSpectator && !isLocalWiseBeeTest && WiseBeeLauncher/);
   });
 
   await t.test('5.4. Production Feature Gate mặc định TẮT trên các bản build triển khai và chặn kích hoạt Mock Provider khi tắt', async () => {

@@ -8,9 +8,10 @@ import {
   WISE_BEE_MOCK_IDENTITY_LABEL,
   tokenizeWiseBeeFormattedText,
 } from '../../services/wiseBeeClient.js';
+import { WISE_BEE_LIVE_IDENTITY_LABEL } from '../../services/wiseBeeLiveClient.js';
 
 /**
- * Kết xuất các đoạn văn bản inline (text / **bold**) bằng phần tử React thuần túy.
+ * Kết xuất các đoạn văn bản inline (text / **bold** / `code`) bằng phần tử React thuần túy.
  * Mọi giá trị chuỗi đều do React tự động escape chống XSS.
  */
 function renderInlineSegments(segments, keyPrefix) {
@@ -23,15 +24,26 @@ function renderInlineSegments(segments, keyPrefix) {
         </strong>
       );
     }
+    if (seg.type === 'code') {
+      return (
+        <code
+          key={key}
+          className="px-1.5 py-0.5 rounded bg-amber-100/90 text-amber-950 font-mono text-xs border border-amber-200"
+        >
+          {seg.value}
+        </code>
+      );
+    }
     return <React.Fragment key={key}>{seg.value}</React.Fragment>;
   });
 }
 
 /**
  * Kết xuất văn bản của Ong Thông Thái với hỗ trợ:
+ * - Tiêu đề (#, ##, ###)
+ * - Khối mã fenced code block (```...```) và mã nội tuyến (`...`)
  * - Văn bản in đậm (**...**)
  * - Danh sách đầu dòng (•, -, *) và danh sách đánh số (1., 1️⃣...)
- * - Xuống dòng dễ đọc
  */
 export function renderSafeWiseBeeMarkdown(text, messageId = 'msg') {
   const blocks = tokenizeWiseBeeFormattedText(text);
@@ -43,6 +55,28 @@ export function renderSafeWiseBeeMarkdown(text, messageId = 'msg') {
 
         if (block.type === 'empty') {
           return <div key={lineKey} className="h-1" aria-hidden="true" />;
+        }
+
+        if (block.type === 'heading') {
+          return (
+            <h3
+              key={lineKey}
+              className="text-sm font-black text-amber-950 pt-1 leading-snug"
+            >
+              {renderInlineSegments(block.segments, lineKey)}
+            </h3>
+          );
+        }
+
+        if (block.type === 'code_block') {
+          return (
+            <pre
+              key={lineKey}
+              className="p-2.5 rounded-xl bg-slate-900 text-amber-100 text-xs font-mono overflow-x-auto border border-slate-700"
+            >
+              <code>{block.value}</code>
+            </pre>
+          );
         }
 
         if (block.type === 'bullet') {
@@ -81,6 +115,7 @@ export const WiseBeeMessageList = ({
   role,
   messages = [],
   isLoading = false,
+  isLiveMode = false,
   error = null,
   onRetryLastQuestion,
 }) => {
@@ -110,10 +145,10 @@ export const WiseBeeMessageList = ({
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <span className="inline-flex items-center gap-1.5 text-xs font-black text-amber-950">
             <span aria-hidden="true">🐝</span>
-            <span>Ong Thông Thái (Mô phỏng)</span>
+            <span>{isLiveMode ? 'Ong Thông Thái' : 'Ong Thông Thái (Mô phỏng)'}</span>
           </span>
           <span className="text-[10px] font-bold text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200">
-            {WISE_BEE_MOCK_IDENTITY_LABEL}
+            {isLiveMode ? WISE_BEE_LIVE_IDENTITY_LABEL : WISE_BEE_MOCK_IDENTITY_LABEL}
           </span>
         </div>
 
@@ -144,7 +179,11 @@ export const WiseBeeMessageList = ({
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-xs font-black text-amber-950">
                   <span aria-hidden="true">🐝</span>
-                  <span>Trả lời từ Ong Thông Thái (Mô phỏng)</span>
+                  <span>
+                    {msg.mode === 'gemini_live'
+                      ? 'Trả lời từ Ong Thông Thái'
+                      : 'Trả lời từ Ong Thông Thái (Mô phỏng)'}
+                  </span>
                 </span>
               )}
             </div>
@@ -161,7 +200,9 @@ export const WiseBeeMessageList = ({
             {/* Dòng nhắc rút gọn dưới câu trả lời của Ong Thông Thái */}
             {!isUser && (
               <div className="mt-2 pt-1.5 border-t border-slate-100 text-[11px] font-semibold text-slate-500">
-                {roleConfig.disclaimerText}
+                {msg.mode === 'gemini_live'
+                  ? '⚠️ Nội dung do AI gợi ý, chỉ mang tính hỗ trợ và có thể sai.'
+                  : roleConfig.disclaimerText}
               </div>
             )}
           </article>
@@ -178,7 +219,11 @@ export const WiseBeeMessageList = ({
           <span className="text-base animate-bounce" aria-hidden="true">
             🐝
           </span>
-          <span>Ong Thông Thái đang chuẩn bị câu trả lời mô phỏng...</span>
+          <span>
+            {isLiveMode
+              ? 'Ong Thông Thái đang suy nghĩ câu trả lời...'
+              : 'Ong Thông Thái đang chuẩn bị câu trả lời mô phỏng...'}
+          </span>
         </div>
       )}
 

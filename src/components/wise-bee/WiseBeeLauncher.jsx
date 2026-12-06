@@ -11,18 +11,23 @@ import {
   isWiseBeeSuppressedRoute,
   detectExternalBlockingOverlay,
 } from '../../services/wiseBeeClient.js';
+import {
+  isWiseBeeAppMountEnabled,
+  isWiseBeeLiveFeatureEnabled,
+} from '../../services/wiseBeeLiveClient.js';
 import { WiseBeeDrawer } from './WiseBeeDrawer.jsx';
 
 export { isWiseBeeSuppressedRoute, detectExternalBlockingOverlay };
 
-const DEFAULT_WISE_BEE_MOCK_ENABLED =
+const DEFAULT_WISE_BEE_ENABLED =
   typeof import.meta !== 'undefined' && import.meta.env
-    ? Boolean(import.meta.env.DEV)
+    ? isWiseBeeAppMountEnabled(import.meta.env)
     : true;
 
 export const WiseBeeLauncher = ({
   mockAuthOverride = null,
-  featureEnabled = DEFAULT_WISE_BEE_MOCK_ENABLED,
+  featureEnabled = DEFAULT_WISE_BEE_ENABLED,
+  forceMockMode = false,
 } = {}) => {
   const realAuth = useAuth();
   const activeAuth =
@@ -41,6 +46,11 @@ export const WiseBeeLauncher = ({
   const validRole = featureEnabled && !loading ? resolveWiseBeeRole(user, profile) : null;
   const roleConfig = validRole ? getWiseBeeRoleConfig(validRole) : null;
   const isRouteSuppressed = isWiseBeeSuppressedRoute(location?.pathname || '');
+  const isLiveMode =
+    !forceMockMode &&
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    isWiseBeeLiveFeatureEnabled(import.meta.env);
 
   // Khi đăng xuất, chuyển tài khoản, bị khóa hoặc chuyển sang route bị ẩn -> đóng Drawer ngay lập tức
   useEffect(() => {
@@ -78,6 +88,8 @@ export const WiseBeeLauncher = ({
       observer.observe(document.body, {
         childList: true,
         subtree: true,
+        attributes: true,
+        attributeFilter: ['role', 'aria-modal', 'data-wise-bee-suppress', 'class'],
       });
     }
 
@@ -105,7 +117,7 @@ export const WiseBeeLauncher = ({
             aria-label="Mở Ong Thông Thái"
             aria-haspopup="dialog"
             aria-expanded={isDrawerOpen}
-            title={`Mở Ong Thông Thái (${roleConfig.badgeText} — Bản mô phỏng)`}
+            title={`Mở Ong Thông Thái (${roleConfig.badgeText}${isLiveMode ? ' — Gemini AI' : ' — Bản mô phỏng'})`}
             className="pointer-events-auto group flex items-center gap-2.5 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full bg-gradient-to-tr from-amber-400 via-yellow-300 to-amber-300 hover:from-amber-500 hover:to-yellow-400 text-amber-950 font-black text-xs sm:text-sm border-4 border-amber-600 shadow-lg hover:shadow-xl transition-all active:scale-95 focus:outline-none focus:ring-4 focus:ring-amber-400"
           >
             <span
@@ -117,7 +129,7 @@ export const WiseBeeLauncher = ({
             <span className="flex flex-col items-start leading-tight pr-1">
               <span className="font-black text-amber-950">Ong Thông Thái</span>
               <span className="text-[10px] font-extrabold text-amber-900">
-                Mô phỏng • {roleConfig.badgeText}
+                {isLiveMode ? 'Gemini AI' : 'Mô phỏng'} • {roleConfig.badgeText}
               </span>
             </span>
           </button>
@@ -129,6 +141,7 @@ export const WiseBeeLauncher = ({
         isOpen={isDrawerOpen}
         role={validRole}
         activeUserId={user?.id || null}
+        isLiveMode={isLiveMode}
         onClose={() => setIsDrawerOpen(false)}
         launcherButtonRef={launcherButtonRef}
       />

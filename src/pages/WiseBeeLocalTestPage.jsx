@@ -379,7 +379,7 @@ export const WiseBeeLocalTestPage = () => {
       )}
 
       {/* Mount trực tiếp đúng Component WiseBeeLauncher R1 với mockAuthOverride */}
-      <WiseBeeLauncher mockAuthOverride={mockAuthOverride} />
+      <WiseBeeLauncher mockAuthOverride={mockAuthOverride} forceMockMode={true} />
     </div>
   );
 };

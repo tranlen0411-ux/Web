@@ -9,9 +9,12 @@ import {
   getWiseBeeRoleConfig,
   MAX_QUESTION_LENGTH_BY_ROLE,
   MAX_TURNS_PER_SESSION,
-  requestWiseBeeMockReply,
   VALID_WISE_BEE_ROLES,
 } from '../../services/wiseBeeClient.js';
+import {
+  MAX_HISTORY_TURNS_TO_SEND,
+  requestWiseBeeAssistantReply,
+} from '../../services/wiseBeeLiveClient.js';
 import { WiseBeeSafetyBanner } from './WiseBeeSafetyBanner.jsx';
 import { WiseBeePromptChips } from './WiseBeePromptChips.jsx';
 import { WiseBeeMessageList } from './WiseBeeMessageList.jsx';
@@ -39,6 +42,7 @@ export const WiseBeeDrawer = ({
   isOpen,
   role,
   activeUserId,
+  isLiveMode = false,
   onClose,
   launcherButtonRef,
 }) => {
@@ -47,6 +51,7 @@ export const WiseBeeDrawer = ({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [lastFailedQuestion, setLastFailedQuestion] = useState('');
+  const [quotaSnapshot, setQuotaSnapshot] = useState(null);
 
   const drawerAsideRef = useRef(null);
   const inputRef = useRef(null);
@@ -73,6 +78,7 @@ export const WiseBeeDrawer = ({
     setIsLoading(false);
     setError(null);
     setLastFailedQuestion('');
+    setQuotaSnapshot(null);
   }, []);
 
   /**
@@ -198,9 +204,16 @@ export const WiseBeeDrawer = ({
     setLastFailedQuestion('');
     setIsLoading(true);
 
-    const res = await requestWiseBeeMockReply({
+    const recentHistory = messages.slice(-MAX_HISTORY_TURNS_TO_SEND).map((m) => ({
+      sender: m.sender,
+      text: m.text,
+    }));
+
+    const res = await requestWiseBeeAssistantReply({
+      useLiveMode: isLiveMode,
       role: expectedRole,
       question: cleanQuestion,
+      conversationHistory: recentHistory,
     });
 
     // Chặn race condition nếu đã đóng Drawer hoặc chuyển tài khoản
@@ -215,16 +228,20 @@ export const WiseBeeDrawer = ({
     setIsLoading(false);
 
     if (!res.ok) {
-      const isRetryable = res.error?.code === 'MOCK_TEMPORARY_ERROR';
+      const isRetryable = Boolean(res.error?.retryable);
       if (isRetryable) {
         setLastFailedQuestion(cleanQuestion);
       }
       setError({
-        code: res.error?.code || 'MOCK_ERROR',
+        code: res.error?.code || 'WISE_BEE_ERROR',
         message: res.error?.message || 'Không thể xử lý câu hỏi lúc này.',
         retryable: isRetryable,
       });
       return;
+    }
+
+    if (res.data?.quota) {
+      setQuotaSnapshot(res.data.quota);
     }
 
     const nowId = `${Date.now()}-${currentReqId}`;
@@ -240,6 +257,7 @@ export const WiseBeeDrawer = ({
         id: `bee-${nowId}`,
         sender: 'assistant',
         text: res.data.reply,
+        mode: res.data.mode || (res.data.isMock ? 'mock_r2_b1' : 'gemini_live'),
       },
     ]);
   };
@@ -282,7 +300,7 @@ export const WiseBeeDrawer = ({
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-0 sm:pl-10">
         <aside
           ref={drawerAsideRef}
-          className="w-screen max-w-md bg-white shadow-2xl border-l-4 border-amber-300 flex flex-col h-full"
+          className="w-screen sm:max-w-md bg-white shadow-2xl border-l-0 sm:border-l-4 border-amber-300 flex flex-col h-[100dvh]"
         >
           {/* Header Ong Thông Thái: Tiêu đề "🐝 Ong Thông Thái" rõ ràng, vai trò ở dòng phụ */}
           <header className="px-3.5 sm:px-4 py-3 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 border-b-4 border-amber-500 flex items-center justify-between gap-2">
@@ -323,8 +341,12 @@ export const WiseBeeDrawer = ({
             </div>
           </header>
 
-          {/* Thanh cảnh báo an toàn & nhận diện bản mô phỏng */}
-          <WiseBeeSafetyBanner role={role} />
+          {/* Thanh cảnh báo an toàn & trạng thái Live / Mock */}
+          <WiseBeeSafetyBanner
+            role={role}
+            isLiveMode={isLiveMode}
+            quotaSnapshot={quotaSnapshot}
+          />
 
           {/* Các nút câu hỏi gợi ý theo vai trò */}
           <WiseBeePromptChips
@@ -338,6 +360,7 @@ export const WiseBeeDrawer = ({
             role={role}
             messages={messages}
             isLoading={isLoading}
+            isLiveMode={isLiveMode}
             error={error}
             onRetryLastQuestion={handleRetryLast}
           />

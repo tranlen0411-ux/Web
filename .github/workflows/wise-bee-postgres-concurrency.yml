@@ -1,0 +1,96 @@
+name: Wise Bee PostgreSQL 16 Concurrency & Preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/wise-bee-gemini-phase1-clean'
+    paths:
+      - 'supabase/migrations/20261106000001_wise_bee_v1_r2_quota_and_security.sql'
+      - 'supabase/migrations/20261206143000_wise_bee_v1_student_and_quota_update.sql'
+      - 'supabase/functions/wise-bee-assistant/**'
+      - 'supabase/tests/wise-bee/**'
+      - 'src/services/wiseBee*.js'
+      - 'src/components/wise-bee/**'
+      - 'tests/wise_bee*'
+      - '.github/workflows/wise-bee-postgres-concurrency.yml'
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261106000001_wise_bee_v1_r2_quota_and_security.sql'
+      - 'supabase/migrations/20261206143000_wise_bee_v1_student_and_quota_update.sql'
+      - 'supabase/functions/wise-bee-assistant/**'
+      - 'supabase/tests/wise-bee/**'
+      - 'src/services/wiseBee*.js'
+      - 'src/components/wise-bee/**'
+      - 'tests/wise_bee*'
+      - '.github/workflows/wise-bee-postgres-concurrency.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wise-bee-postgres-concurrency:
+    name: Isolated PostgreSQL 16 Concurrency + Deno Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: wise_bee_r2_concurrency_ephemeral_db
+          POSTGRES_USER: wise_bee_ephemeral_admin
+          POSTGRES_PASSWORD: wise_bee_ci_ephemeral_password_only
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U wise_bee_ephemeral_admin -d wise_bee_r2_concurrency_ephemeral_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24 (matches local runtime with native TypeScript test support)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: 'package-lock.json'
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: '2.9.5'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Deno type-check Wise Bee Edge Function
+        run: deno check supabase/functions/wise-bee-assistant/index.ts
+
+      - name: Run Wise Bee Phase 1 unit, PGlite & preflight SQL suite
+        run: node --test tests/wise_bee_phase1_gemini_and_ui.test.mjs
+
+      - name: Run Wise Bee R2-B1 backend contract suite
+        run: node tests/wise_bee_r2_b1_backend_contract.test.mjs
+
+      - name: Run R2-B3C static safety guards
+        run: node tests/wise_bee_r2_b3c_concurrency.test.mjs --verify-static-only
+
+      - name: Run R2-B3C multi-session concurrency on isolated PostgreSQL 16 (port 55432)
+        env:
+          CONFIRM_EPHEMERAL_POSTGRES_RUN: APPROVED_BY_USER
+          WISE_BEE_CI_POSTGRES_URL: postgresql://wise_bee_ephemeral_admin:wise_bee_ci_ephemeral_password_only@127.0.0.1:55432/wise_bee_r2_concurrency_ephemeral_db
+        run: node tests/wise_bee_r2_b3c_concurrency.test.mjs
+
+      - name: Verify default production build keeps Gemini Live OFF
+        run: npm run build

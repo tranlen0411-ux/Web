@@ -17,16 +17,24 @@ import { CompetitionHostPage } from './pages/CompetitionHostPage';
 import { CompetitionStudentPage } from './pages/CompetitionStudentPage';
 import { CompetitionSpectatorPage } from './pages/CompetitionSpectatorPage';
 
-// Công tắc build-time cho Wise Bee R1 Mock:
-// Mặc định TẮT (false) trên mọi bản build triển khai (vite build -> import.meta.env.DEV === false).
-// Chỉ bật trong Vite Development Server cục bộ (import.meta.env.DEV === true).
-const WiseBeeLauncher = import.meta.env.DEV
-  ? React.lazy(() =>
-      import('./components/wise-bee/WiseBeeLauncher').then((m) => ({
-        default: m.WiseBeeLauncher,
-      }))
-    )
-  : null;
+// Công tắc build-time cho Wise Bee:
+// Mặc định TẮT (false) trên mọi bản build triển khai (Production trừ khi bật cờ tường minh).
+// Bật Mock trong Vite DEV (import.meta.env.DEV === true) hoặc Live qua VITE_ENABLE_WISE_BEE_LIVE === 'true'.
+const isWiseBeeLauncherEnabled =
+  import.meta.env.DEV ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_MOCK === 'true' ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true';
+
+const WiseBeeLauncher =
+  import.meta.env.DEV ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_MOCK === 'true' ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true'
+    ? React.lazy(() =>
+        import('./components/wise-bee/WiseBeeLauncher').then((m) => ({
+          default: m.WiseBeeLauncher,
+        }))
+      )
+    : null;
 
 const WiseBeeLocalTestPage = import.meta.env.DEV
   ? React.lazy(() => import('./pages/WiseBeeLocalTestPage'))
@@ -205,7 +213,7 @@ function AppRoutes() {
       </main>
 
       {!isSpectator && <Footer />}
-      {import.meta.env.DEV && !isSpectator && !isLocalWiseBeeTest && WiseBeeLauncher && (
+      {isWiseBeeLauncherEnabled && !isSpectator && !isLocalWiseBeeTest && WiseBeeLauncher && (
         <React.Suspense fallback={null}>
           <WiseBeeLauncher />
         </React.Suspense>

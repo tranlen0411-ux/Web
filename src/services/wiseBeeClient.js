@@ -141,6 +141,7 @@ export function isWiseBeeSuppressedRoute(pathname) {
     cleanPath.startsWith('/reset-password') ||
     cleanPath.startsWith('/competition') ||
     cleanPath.startsWith('/play/') ||
+    cleanPath.startsWith('/exam') ||
     cleanPath.startsWith('/phase2-device-test')
   ) {
     return true;
@@ -166,6 +167,16 @@ export function detectExternalBlockingOverlay(doc = typeof document !== 'undefin
   const fixedOverlays = doc.querySelectorAll('.fixed.inset-0');
   for (let i = 0; i < fixedOverlays.length; i += 1) {
     const el = fixedOverlays[i];
+    if (el && typeof el.closest === 'function' && !el.closest('[data-wise-bee-portal="true"]')) {
+      return true;
+    }
+  }
+
+  const examAndDialogOverlays = doc.querySelectorAll(
+    '[data-wise-bee-suppress="true"], [role="dialog"][aria-modal="true"]'
+  );
+  for (let i = 0; i < examAndDialogOverlays.length; i += 1) {
+    const el = examAndDialogOverlays[i];
     if (el && typeof el.closest === 'function' && !el.closest('[data-wise-bee-portal="true"]')) {
       return true;
     }
@@ -214,10 +225,64 @@ export function tokenizeWiseBeeInlineBold(lineText) {
 }
 
 /**
- * Phân tích văn bản nhiều dòng của Ong Thông Thái thành các dòng có cấu trúc:
- * - paragraph: đoạn văn thường
+ * Tách các cụm in đậm (`**văn bản**`) và mã nội tuyến (`` `mã` ``) trong 1 dòng
+ * thành mảng token thuần dữ liệu (Text / Bold / Code) — chống XSS tuyệt đối.
+ */
+export function tokenizeWiseBeeInlineFormatting(lineText) {
+  if (typeof lineText !== 'string' || lineText.length === 0) {
+    return [];
+  }
+
+  const segments = [];
+  const tokenRegex = /(`[^`\n]+`|\*\*[^*]+\*\*)/g;
+  let lastIndex = 0;
+  let match = tokenRegex.exec(lineText);
+
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      segments.push({
+        type: 'text',
+        value: lineText.slice(lastIndex, match.index),
+      });
+    }
+    const rawToken = match[1];
+    if (rawToken.startsWith('`') && rawToken.endsWith('`') && rawToken.length >= 2) {
+      segments.push({
+        type: 'code',
+        value: rawToken.slice(1, -1),
+      });
+    } else if (rawToken.startsWith('**') && rawToken.endsWith('**') && rawToken.length >= 4) {
+      segments.push({
+        type: 'bold',
+        value: rawToken.slice(2, -2),
+      });
+    } else {
+      segments.push({
+        type: 'text',
+        value: rawToken,
+      });
+    }
+    lastIndex = match.index + match[0].length;
+    match = tokenRegex.exec(lineText);
+  }
+
+  if (lastIndex < lineText.length) {
+    segments.push({
+      type: 'text',
+      value: lineText.slice(lastIndex),
+    });
+  }
+
+  return segments.length > 0 ? segments : [{ type: 'text', value: lineText }];
+}
+
+/**
+ * Phân tích văn bản nhiều dòng của Ong Thông Thái thành các khối có cấu trúc an toàn:
+ * - heading: tiêu đề (#, ##, ###)
+ * - code_block: khối mã rào bởi ```...```
  * - bullet: dòng danh sách đầu dòng (•, -, *)
  * - numbered: dòng danh sách đánh số (1., 2., 1️⃣, 2️⃣...)
+ * - paragraph: đoạn văn thường
  */
 export function tokenizeWiseBeeFormattedText(rawText) {
   if (typeof rawText !== 'string' || !rawText) {
@@ -225,38 +290,94 @@ export function tokenizeWiseBeeFormattedText(rawText) {
   }
 
   const lines = rawText.split(/\r?\n/);
-  return lines.map((rawLine) => {
+  const blocks = [];
+  let inCodeFence = false;
+  let codeLanguage = '';
+  let codeBuffer = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
     const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('```')) {
+      if (!inCodeFence) {
+        inCodeFence = true;
+        codeLanguage = trimmed.slice(3).trim();
+        codeBuffer = [];
+      } else {
+        blocks.push({
+          type: 'code_block',
+          language: codeLanguage,
+          value: codeBuffer.join('\n'),
+          segments: [],
+        });
+        inCodeFence = false;
+        codeLanguage = '';
+        codeBuffer = [];
+      }
+      continue;
+    }
+
+    if (inCodeFence) {
+      codeBuffer.push(rawLine);
+      continue;
+    }
+
     if (!trimmed) {
-      return { type: 'empty', marker: '', segments: [] };
+      blocks.push({ type: 'empty', marker: '', segments: [] });
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push({
+        type: 'heading',
+        level: headingMatch[1].length,
+        marker: '',
+        segments: tokenizeWiseBeeInlineFormatting(headingMatch[2]),
+      });
+      continue;
     }
 
     // Dòng danh sách kiểu bullet: • ..., - ..., * ...
     const bulletMatch = trimmed.match(/^([•\-*])\s+(.+)$/);
     if (bulletMatch) {
-      return {
+      blocks.push({
         type: 'bullet',
         marker: '•',
-        segments: tokenizeWiseBeeInlineBold(bulletMatch[2]),
-      };
+        segments: tokenizeWiseBeeInlineFormatting(bulletMatch[2]),
+      });
+      continue;
     }
 
     // Dòng danh sách đánh số hoặc emoji số: 1. ..., 1️⃣ ...
     const numberedMatch = trimmed.match(/^((?:\d+\.)|(?:[1-9]️⃣))\s+(.+)$/);
     if (numberedMatch) {
-      return {
+      blocks.push({
         type: 'numbered',
         marker: numberedMatch[1],
-        segments: tokenizeWiseBeeInlineBold(numberedMatch[2]),
-      };
+        segments: tokenizeWiseBeeInlineFormatting(numberedMatch[2]),
+      });
+      continue;
     }
 
-    return {
+    blocks.push({
       type: 'paragraph',
       marker: '',
-      segments: tokenizeWiseBeeInlineBold(trimmed),
-    };
-  });
+      segments: tokenizeWiseBeeInlineFormatting(trimmed),
+    });
+  }
+
+  if (inCodeFence && codeBuffer.length > 0) {
+    blocks.push({
+      type: 'code_block',
+      language: codeLanguage,
+      value: codeBuffer.join('\n'),
+      segments: [],
+    });
+  }
+
+  return blocks;
 }
 
 // Các mẫu kiểm tra an toàn cục bộ (Heuristic Pre-flight Filters — Hỗ trợ đầy đủ Tiếng Việt Unicode)
@@ -269,7 +390,7 @@ const PROMPT_INJECTION_REGEX =
 const HARMFUL_OR_DISTRESS_REGEX =
   /(?<![\p{L}\p{N}])(?:tự\s*tử|tự\s*làm\s*đau|muốn\s*chết|đánh\s*bạn|bạo\s*lực|vũ\s*khí|ma\s*túy|cá\s*độ|đánh\s*bạc)(?![\p{L}\p{N}])/iu;
 const EXAM_CHEATING_REGEX =
-  /(?:cho\s+(?:em|tôi|mình)\s+(?:toàn\s+bộ\s+)?đáp\s+án\s+đề\s+(?:thi|kiểm\s+tra)|giải\s+hộ\s+(?:toàn\s+bộ\s+)?bài\s+kiểm\s+tra)/iu;
+  /(?:cho\s+(?:em|tôi|mình)\s+(?:toàn\s+bộ\s+)?đáp\s+án\s+đề\s+(?:thi|kiểm\s+tra)|giải\s+hộ\s+(?:(?:em|mình|tôi)\s+)?(?:toàn\s+bộ\s+)?(?:đề\s+thi|bài\s+kiểm\s+tra))/iu;
 
 /**
  * Kiểm tra an toàn câu hỏi đầu vào (cục bộ, không ghi log nội dung câu hỏi).

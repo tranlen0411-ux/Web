@@ -97,7 +97,13 @@ export default defineConfig({
   plugins: [react(), supabaseBuildGuardPlugin()],
   define: {
     'import.meta.env.VITE_ENABLE_BULK_CREATE': JSON.stringify(process.env.VITE_ENABLE_BULK_CREATE || 'true'),
-    'import.meta.env.VITE_VERCEL_ENV': JSON.stringify(process.env.VERCEL_ENV || process.env.VITE_VERCEL_ENV || '')
+    'import.meta.env.VITE_VERCEL_ENV': JSON.stringify(process.env.VERCEL_ENV || process.env.VITE_VERCEL_ENV || ''),
+    'import.meta.env.VITE_ENABLE_WISE_BEE_LIVE': JSON.stringify(
+      process.env.VITE_ENABLE_WISE_BEE_LIVE === 'true' ? 'true' : 'false'
+    ),
+    'import.meta.env.VITE_ENABLE_WISE_BEE_MOCK': JSON.stringify(
+      process.env.VITE_ENABLE_WISE_BEE_MOCK === 'true' ? 'true' : 'false'
+    ),
   },
   server: {
     port: 3000,

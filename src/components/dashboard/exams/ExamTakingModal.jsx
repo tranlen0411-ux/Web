@@ -617,6 +617,7 @@ export function ExamTakingModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
+      data-wise-bee-suppress="true"
     >
       <div className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden border border-slate-200">
         {/* Modal Header */}
