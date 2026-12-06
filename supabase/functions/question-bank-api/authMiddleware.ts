@@ -21,7 +21,15 @@ export type UserFacingQuestionBankRpc =
   | 'rpc_qb_fork_question'
   | 'rpc_qb_update_item_metadata'
   | 'rpc_qb_list_versions'
-  | 'rpc_qb_safe_delete_or_archive_question';
+  | 'rpc_qb_safe_delete_or_archive_question'
+  | 'rpc_qb_get_public_template_for_competition_server';
+
+export interface CoreRpcClient {
+  rpc(
+    name: 'competition_host_create_session',
+    args: Record<string, unknown>
+  ): Promise<{ data: unknown; error: unknown }>;
+}
 
 export interface CallerAuthClient {
   auth: {
@@ -54,6 +62,7 @@ export interface InjectedAuthDependencies {
   callerAuthClient: CallerAuthClient;
   profileQueryClient: ProfileQueryClient;
   rpcClient?: RpcClient;
+  coreRpcClient?: CoreRpcClient;
   backendConfig?: BackendProjectConfig;
 }
 
@@ -71,6 +80,7 @@ export interface AuthResult {
   context?: TrustedContext;
   response?: Response;
   adminClient?: RpcClient;
+  coreRpcClient?: CoreRpcClient;
   backendConfig?: BackendProjectConfig;
 }
 
@@ -236,6 +246,7 @@ export async function verifyAuthAndDeriveContext(
   let callerClient: CallerAuthClient;
   let profileClient: ProfileQueryClient;
   let rpcClient: RpcClient | undefined;
+  let coreRpcClient: CoreRpcClient | undefined;
   let resolvedBackendConfig: BackendProjectConfig | undefined;
 
   if (deps && 'mode' in deps && deps.mode === 'injected') {
@@ -253,6 +264,7 @@ export async function verifyAuthAndDeriveContext(
     callerClient = deps.callerAuthClient;
     profileClient = deps.profileQueryClient;
     rpcClient = deps.rpcClient;
+    coreRpcClient = deps.coreRpcClient;
     resolvedBackendConfig = deps.backendConfig;
   } else {
     // Production / Staging Server Mode
@@ -304,6 +316,8 @@ export async function verifyAuthAndDeriveContext(
     callerClient = coreCallerClient;
     profileClient = coreProfileClient as unknown as ProfileQueryClient;
     rpcClient = questionBankRpcClient as unknown as RpcClient;
+    // Call Core RPCs strictly with caller's Core JWT + Core Anon Key (SECURITY INVOKER + RLS, never service_role bypass)
+    coreRpcClient = coreCallerClient as unknown as CoreRpcClient;
   }
 
   // 1. Xác thực JWT thông qua CORE Auth API (BẮT BUỘC LÀ NGUỒN DUY NHẤT CỦA CALLER ID)
@@ -387,6 +401,7 @@ export async function verifyAuthAndDeriveContext(
     ok: true,
     context: trustedContext,
     adminClient: rpcClient,
+    coreRpcClient,
     backendConfig: resolvedBackendConfig,
   };
 }

@@ -12,6 +12,7 @@ import {
 import { validateCreateVersionPayload } from './validation.ts';
 import {
   CallerAuthClient,
+  CoreRpcClient,
   ProfileQueryClient,
   InjectedAuthDependencies,
   RpcClient,
@@ -2966,5 +2967,372 @@ Deno.test('QB-RBAC-06 - Teacher B views public_template via safe preview endpoin
   assertEquals('answer_key' in data, false);
   assertStrictEquals(mockRpc.calls.length, 1);
   assertStrictEquals(mockRpc.calls[0].name, 'rpc_qb_get_student_question');
+});
+
+// ----------------------------------------------------------------------------
+// Competition Public Template Server-Side Hydration & Create Session Tests
+// ----------------------------------------------------------------------------
+
+function createMockCoreRpcClient(config: {
+  data?: unknown;
+  error?: unknown;
+  handler?: (name: 'competition_host_create_session', args: Record<string, unknown>) => MockRpcResult;
+} = {}) {
+  const calls: Array<{ name: 'competition_host_create_session'; args: Record<string, unknown> }> = [];
+  const client: CoreRpcClient = {
+    async rpc(name: 'competition_host_create_session', args: Record<string, unknown>): Promise<MockRpcResult> {
+      calls.push({ name, args });
+      if (config.handler) {
+        return config.handler(name, args);
+      }
+      return {
+        data: config.data !== undefined ? config.data : null,
+        error: config.error !== undefined ? config.error : null,
+      };
+    },
+  };
+  return { client, calls };
+}
+
+Deno.test('COMP-SEC-01 - POST /qb/competition/create-session without JWT returns 401 UNAUTHORIZED', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: VALID_USER_ID });
+  const mockRpc = createMockRpcClient();
+  const mockCore = createMockCoreRpcClient();
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest('https://example.test/qb/competition/create-session', {
+    method: 'POST',
+    authHeader: '',
+    body: { title: 'Test Arena', questions: [] },
+  });
+  const res = await handleQuestionBankRequest(req, deps);
+  assertStrictEquals(res.status, 401);
+  assertStrictEquals(mockRpc.calls.length, 0);
+  assertStrictEquals(mockCore.calls.length, 0);
+});
+
+Deno.test('COMP-SEC-02 - Student role blocked 403 FORBIDDEN on POST /qb/competition/create-session', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'student', userId: VALID_STUDENT_ID });
+  const mockRpc = createMockRpcClient();
+  const mockCore = createMockCoreRpcClient();
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const req = createTestRequest('https://example.test/qb/competition/create-session', {
+    method: 'POST',
+    body: {
+      title: 'Student Attempt',
+      questions: [{ source_type: 'public_template', question_order: 1, item_id: VALID_ITEM_ID, version_id: VALID_VERSION_ID }],
+    },
+  });
+  const res = await handleQuestionBankRequest(req, deps);
+  await assertErrorResponse(res, 403, 'FORBIDDEN', 'Chỉ giáo viên hoặc quản trị viên mới có quyền tạo phòng thi Đấu trường.');
+  assertStrictEquals(mockRpc.calls.length, 0);
+  assertStrictEquals(mockCore.calls.length, 0);
+});
+
+Deno.test('COMP-SEC-03 - Rejects private item, V2 draft version, or cross-item version without leaking answer_key', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  const mockCore = createMockCoreRpcClient();
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+
+  const mockRpcPrivate = createMockRpcClient({
+    data: { success: false, error_code: 'FORBIDDEN', message: 'Only published public_template questions can be imported' },
+  });
+  const resPrivate = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Private Test',
+        questions: [{ source_type: 'public_template', question_order: 1, item_id: VALID_ITEM_ID, version_id: VALID_VERSION_ID }],
+      },
+    }),
+    createRouterDeps(mockAuth.authDeps, mockRpcPrivate.client)
+  );
+  await assertErrorResponse(resPrivate, 403, 'FORBIDDEN', 'Bạn không có quyền thực hiện thao tác này trên câu hỏi.', ['answer_key', 'opt_2']);
+  assertStrictEquals(mockCore.calls.length, 0);
+
+  const DRAFT_V2_ID = '33333333-3333-4333-8333-333333333333';
+  const mockRpcDraft = createMockRpcClient({
+    data: {
+      success: true,
+      item: { id: VALID_ITEM_ID, status: 'published', visibility: 'public_template', published_version_id: VALID_VERSION_ID },
+      version: { id: DRAFT_V2_ID, question_bank_item_id: VALID_ITEM_ID, question_type: 'single_choice', prompt: 'Draft secret', options: [{ id: 'opt_1', text: '1' }, { id: 'opt_2', text: '2' }] },
+      answer_key: { correct_answers: { correct_option_id: 'opt_2' } },
+    },
+  });
+  const resDraft = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Draft Injection Attempt',
+        questions: [{ source_type: 'public_template', question_order: 1, item_id: VALID_ITEM_ID, version_id: DRAFT_V2_ID }],
+      },
+    }),
+    createRouterDeps(mockAuth.authDeps, mockRpcDraft.client)
+  );
+  await assertErrorResponse(resDraft, 403, 'FORBIDDEN', 'Phiên bản yêu cầu không khớp phiên bản đã xuất bản chính thức.', ['Draft secret', 'opt_2', 'answer_key']);
+  assertStrictEquals(mockCore.calls.length, 0);
+});
+
+Deno.test('COMP-SEC-04 - Blocks client injection of host_id, coreUrl, actor_role, and locked prompt/correct_answer fields', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: VALID_USER_ID });
+  const mockRpc = createMockRpcClient();
+  const mockCore = createMockCoreRpcClient();
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+  const deps = createRouterDeps(mockAuth.authDeps, mockRpc.client);
+
+  const resSpoofTop = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Spoof Core',
+        coreUrl: 'https://nddimmxpymipalpxlops.supabase.co',
+        questions: [{ source_type: 'public_template', question_order: 1, item_id: VALID_ITEM_ID, version_id: VALID_VERSION_ID }],
+      },
+    }),
+    deps
+  );
+  assertStrictEquals(resSpoofTop.status, 400);
+  assertStrictEquals((await resSpoofTop.json()).error_code, 'INVALID_REQUEST_FIELD');
+
+  const resSpoofQ = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Spoof Question',
+        questions: [{
+          source_type: 'public_template',
+          question_order: 1,
+          item_id: VALID_ITEM_ID,
+          version_id: VALID_VERSION_ID,
+          correct_answer: { option_id: 'opt_1' },
+        }],
+      },
+    }),
+    deps
+  );
+  assertStrictEquals(resSpoofQ.status, 400);
+  assertStrictEquals((await resSpoofQ.json()).error_code, 'INVALID_REQUEST_FIELD');
+  assertStrictEquals(mockRpc.calls.length, 0);
+  assertStrictEquals(mockCore.calls.length, 0);
+});
+
+Deno.test('COMP-FUNC-01 - Two-Project mixed import (inline + public_template single/multi/fill_blank) hydrates on server without leaking answer_key', async () => {
+  const TEACHER_B_ID = '0ad12fe7-5e26-42f3-a977-ea2cc76f0236';
+  const ITEM_SINGLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const VER_SINGLE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const ITEM_MULTI = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const VER_MULTI = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const ITEM_FILL = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const VER_FILL = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const SESSION_ID = '99999999-9999-4999-8999-999999999991';
+
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: TEACHER_B_ID });
+  mockAuth.authDeps.backendConfig = {
+    mode: 'two-project',
+    coreUrl: 'https://nddimmxpymipalpxlops.supabase.co',
+    coreAnonKey: 'core-anon',
+    coreServiceKey: 'core-svc-unused-by-competition-rpc',
+    qbUrl: 'https://szptvqkoiphrhlionfoh.supabase.co',
+    qbServiceKey: 'qb-svc',
+  };
+
+  const mockRpc = createMockRpcClient({
+    handler: (name, args) => {
+      assertStrictEquals(name, 'rpc_qb_get_public_template_for_competition_server');
+      if (args.p_item_id === ITEM_SINGLE) {
+        return {
+          data: {
+            success: true,
+            item: { id: ITEM_SINGLE, status: 'published', visibility: 'public_template', published_version_id: VER_SINGLE, question_type: 'single_choice' },
+            version: {
+              id: VER_SINGLE,
+              question_bank_item_id: ITEM_SINGLE,
+              question_type: 'single_choice',
+              prompt: '2 + 3 = ?',
+              options: [
+                { id: 'opt_1', text: '4' },
+                { id: 'opt_2', text: '5' },
+                { id: 'opt_3', text: '6' },
+                { id: 'opt_4', text: '7' },
+              ],
+            },
+            answer_key: { correct_answers: { correct_option_id: 'opt_2' } },
+          },
+          error: null,
+        };
+      }
+      if (args.p_item_id === ITEM_MULTI) {
+        return {
+          data: {
+            success: true,
+            item: { id: ITEM_MULTI, status: 'published', visibility: 'public', published_version_id: VER_MULTI, question_type: 'multiple_choice' },
+            version: {
+              id: VER_MULTI,
+              question_bank_item_id: ITEM_MULTI,
+              question_type: 'multiple_choice',
+              prompt: 'Chọn số chẵn?',
+              options: [
+                { id: 'custom_a', text: '2' },
+                { id: 'custom_b', text: '3' },
+                { id: 'custom_c', text: '4' },
+              ],
+            },
+            answer_key: { correct_answers: { correct_option_ids: ['custom_a', 'custom_c'] } },
+          },
+          error: null,
+        };
+      }
+      return {
+        data: {
+          success: true,
+          item: { id: ITEM_FILL, status: 'published', visibility: 'public_template', published_version_id: VER_FILL, question_type: 'fill_blank' },
+          version: {
+            id: VER_FILL,
+            question_bank_item_id: ITEM_FILL,
+            question_type: 'fill_blank',
+            prompt: 'Thủ đô Việt Nam?',
+            options: [],
+          },
+          answer_key: { correct_answers: { accepted_answers: ['Hà Nội', 'hà nội', 'Hanoi'] } },
+        },
+        error: null,
+      };
+    },
+  });
+
+  const mockCore = createMockCoreRpcClient({
+    data: {
+      success: true,
+      session_id: SESSION_ID,
+      room_code: 'ABC234',
+      title: 'Mixed Public Template Session',
+      mode: 'individual',
+      max_participants: 30,
+      question_count: 4,
+      reward_enabled: false,
+      reward_status: 'not_applicable',
+      review_enabled: true,
+    },
+  });
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+
+  const res = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Mixed Public Template Session',
+        mode: 'individual',
+        max_participants: 30,
+        review_enabled: true,
+        questions: [
+          {
+            source_type: 'inline',
+            question_order: 1,
+            question_text: 'Câu tự nhập 1 + 1 = ?',
+            question_type: 'single_choice',
+            points: 10,
+            time_limit_seconds: 25,
+            options: [{ id: 'opt_1', text: '2' }, { id: 'opt_2', text: '3' }],
+            correct_answer: { option_id: 'opt_1' },
+          },
+          {
+            source_type: 'public_template',
+            question_order: 2,
+            item_id: ITEM_SINGLE,
+            version_id: VER_SINGLE,
+            points: 15,
+            time_limit_seconds: 40,
+          },
+          {
+            source_type: 'public_template',
+            question_order: 3,
+            item_id: ITEM_MULTI,
+            version_id: VER_MULTI,
+            points: 20,
+            time_limit_seconds: 45,
+          },
+          {
+            source_type: 'public_template',
+            question_order: 4,
+            item_id: ITEM_FILL,
+            version_id: VER_FILL,
+            points: 10,
+            time_limit_seconds: 30,
+          },
+        ],
+      },
+    }),
+    createRouterDeps(mockAuth.authDeps, mockRpc.client)
+  );
+
+  const rawText = await res.clone().text();
+  const data = await assertSuccessResponse<{ session_id: string; room_code: string; question_count: number }>(res, 201);
+  assertStrictEquals(data.session_id, SESSION_ID);
+  assertStrictEquals(data.room_code, 'ABC234');
+  assertStrictEquals(data.question_count, 4);
+
+  assertStrictEquals(rawText.includes('correct_answer'), false);
+  assertStrictEquals(rawText.includes('answer_key'), false);
+  assertStrictEquals(rawText.includes('p_questions'), false);
+  assertStrictEquals(rawText.includes('opt_2'), false);
+  assertStrictEquals(rawText.includes('Hanoi'), false);
+
+  assertStrictEquals(mockRpc.calls.length, 3);
+  assertStrictEquals(mockCore.calls.length, 1);
+
+  const sentQuestions = mockCore.calls[0].args.p_questions as Array<Record<string, unknown>>;
+  assertStrictEquals(sentQuestions.length, 4);
+  assertEquals(sentQuestions[1].correct_answer, { option_id: 'opt_2' });
+  assertStrictEquals(sentQuestions[1].points, 15);
+  assertStrictEquals(sentQuestions[1].time_limit_seconds, 40);
+  assertEquals(sentQuestions[2].correct_answer, { option_ids: ['opt_1', 'opt_3'] });
+  assertStrictEquals(sentQuestions[3].question_type, 'short_answer');
+  assertEquals(sentQuestions[3].correct_answer, { accepted_answers: ['Hà Nội', 'Hanoi'] });
+});
+
+Deno.test('COMP-ATOM-01 - Core failure stops fail-closed without retrying or writing QB clones', async () => {
+  const mockAuth = createMockAuthDeps({ role: 'teacher', userId: VALID_USER_ID });
+  const mockRpc = createMockRpcClient({
+    data: {
+      success: true,
+      item: { id: VALID_ITEM_ID, status: 'published', visibility: 'public_template', published_version_id: VALID_VERSION_ID },
+      version: {
+        id: VALID_VERSION_ID,
+        question_bank_item_id: VALID_ITEM_ID,
+        question_type: 'single_choice',
+        prompt: '2 + 3 = ?',
+        options: [{ id: 'opt_1', text: '4' }, { id: 'opt_2', text: '5' }],
+      },
+      answer_key: { correct_answers: { correct_option_id: 'opt_2' } },
+    },
+  });
+  const mockCore = createMockCoreRpcClient({
+    error: { message: 'connection reset during response' },
+  });
+  mockAuth.authDeps.coreRpcClient = mockCore.client;
+
+  const res = await handleQuestionBankRequest(
+    createTestRequest('https://example.test/qb/competition/create-session', {
+      method: 'POST',
+      body: {
+        title: 'Core Drop Test',
+        questions: [{ source_type: 'public_template', question_order: 1, item_id: VALID_ITEM_ID, version_id: VALID_VERSION_ID }],
+      },
+    }),
+    createRouterDeps(mockAuth.authDeps, mockRpc.client)
+  );
+  await assertErrorResponse(
+    res,
+    500,
+    'INTERNAL_ERROR',
+    'Lỗi kết nối máy chủ khi tạo phòng thi Đấu trường.',
+    ['opt_2', 'answer_key']
+  );
+  assertStrictEquals(mockCore.calls.length, 1);
+  assertStrictEquals(mockRpc.calls.every((c) => c.name !== 'rpc_qb_fork_question'), true);
 });
 

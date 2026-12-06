@@ -37,6 +37,7 @@ import {
   validateAuthoringQueryParams,
   validateListFilters,
 } from './validation.ts';
+import { handleCreateCompetitionSession } from './competitionSession.ts';
 
 export type { UserFacingQuestionBankRpc, InjectedAuthDependencies };
 
@@ -907,6 +908,18 @@ export async function handleQuestionBankRequest(
       }
 
       return createSuccessResponse(mapped.data, 200);
+    }
+
+    // ------------------------------------------------------------------------
+    // ROUTE 12: POST /qb/competition/create-session -> Server-Side Public Template Hydration + Core Host RPC
+    // ------------------------------------------------------------------------
+    if (method === 'POST' && pathname.endsWith('/qb/competition/create-session')) {
+      return await handleCreateCompetitionSession({
+        req,
+        actorRole,
+        qbRpcClient: rpcClient,
+        coreRpcClient: deps?.mode === 'injected' ? deps.authDeps.coreRpcClient : authResult.coreRpcClient,
+      });
     }
 
     // 404 Route Not Found

@@ -31,7 +31,8 @@ import {
   PieChart,
   Flame,
   Star,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Lock
 } from 'lucide-react';
 import {
   hostCreateSession,
@@ -57,9 +58,12 @@ import { CompetitionImportExcelModal } from '../components/competition/Competiti
 import {
   reindexCompetitionQuestions,
   sanitizeQuestionsForCreation,
+  hasLockedPublicTemplateQuestions,
+  buildCompetitionCreateSessionPayload,
   generateMatchingTempId,
   MAX_COMPETITION_QUESTIONS
 } from '../utils/competitionQuestionAdapters.js';
+import { createCompetitionSessionWithBankTemplates } from '../services/questionBankService.js';
 import { useCompetitionAudio } from '../hooks/useCompetitionAudio.js';
 import { HostAudioControls } from '../components/competition/HostAudioControls.jsx';
 
@@ -952,18 +956,23 @@ export function CompetitionHostPage() {
 
   const handleUpdateQuestion = (index, field, value) => {
     const updated = [...questions];
+    if (updated[index]?._isLockedPublicTemplate && (field === 'question_text' || field === 'question_type' || field === 'options' || field === 'correct_answer')) {
+      return;
+    }
     updated[index][field] = value;
     setQuestions(updated);
   };
 
   const handleUpdateOption = (qIndex, optIndex, textValue) => {
     const updated = [...questions];
+    if (updated[qIndex]?._isLockedPublicTemplate) return;
     updated[qIndex].options[optIndex].text = textValue;
     setQuestions(updated);
   };
 
   const handleSelectCorrectOption = (qIndex, optionId) => {
     const updated = [...questions];
+    if (updated[qIndex]?._isLockedPublicTemplate) return;
     updated[qIndex].correct_answer = { option_id: optionId };
     setQuestions(updated);
   };
@@ -971,6 +980,7 @@ export function CompetitionHostPage() {
   const handleToggleCorrectOptionMulti = (qIndex, optionId) => {
     const updated = [...questions];
     const q = updated[qIndex];
+    if (q?._isLockedPublicTemplate) return;
     const currentIds = Array.isArray(q.correct_answer?.option_ids) ? [...q.correct_answer.option_ids] : [];
     const exists = currentIds.includes(optionId);
     let nextIds;
@@ -1091,6 +1101,7 @@ export function CompetitionHostPage() {
   const handleQuestionTypeChange = (qIndex, newType) => {
     const updated = [...questions];
     const q = updated[qIndex];
+    if (q?._isLockedPublicTemplate) return;
     if (newType === 'matching') {
       const leftId1 = generateMatchingTempId();
       const rightId1 = generateMatchingTempId();
@@ -1253,6 +1264,13 @@ export function CompetitionHostPage() {
     // Validate questions payload
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
+      if (q._isLockedPublicTemplate && q._bankRef) {
+        if (!q._bankRef.item_id || !q._bankRef.version_id) {
+          setSetupError(`Câu hỏi mẫu công khai số ${i + 1} thiếu thông tin phiên bản xuất bản hợp lệ.`);
+          return;
+        }
+        continue;
+      }
       if (!q.question_text.trim()) {
         setSetupError(`Nội dung câu hỏi số ${i + 1} không được để trống.`);
         return;
@@ -1312,17 +1330,28 @@ export function CompetitionHostPage() {
 
     setActionPending(true);
     try {
-      const sanitizedQuestions = sanitizeQuestionsForCreation(questions);
-      const res = await hostCreateSession({
-        title: trimmedTitle,
-        description: description.trim() || null,
-        mode: 'individual',
-        maxParticipants: parseInt(maxParticipants, 10) || 30,
-        reviewEnabled: Boolean(reviewEnabled),
-        rewardEnabled: Boolean(rewardEnabled),
-        rewardConfig: {},
-        questions: sanitizedQuestions
-      });
+      const usesLockedBankTemplates = hasLockedPublicTemplateQuestions(questions);
+      const res = usesLockedBankTemplates
+        ? await createCompetitionSessionWithBankTemplates({
+            title: trimmedTitle,
+            description: description.trim() || null,
+            mode: 'individual',
+            max_participants: parseInt(maxParticipants, 10) || 30,
+            review_enabled: Boolean(reviewEnabled),
+            reward_enabled: Boolean(rewardEnabled),
+            reward_config: {},
+            questions: buildCompetitionCreateSessionPayload(questions)
+          })
+        : await hostCreateSession({
+            title: trimmedTitle,
+            description: description.trim() || null,
+            mode: 'individual',
+            maxParticipants: parseInt(maxParticipants, 10) || 30,
+            reviewEnabled: Boolean(reviewEnabled),
+            rewardEnabled: Boolean(rewardEnabled),
+            rewardConfig: {},
+            questions: sanitizeQuestionsForCreation(questions)
+          });
 
       const newSessionId = res.data?.session_id || res.data?.session?.id;
 
@@ -1909,14 +1938,15 @@ export function CompetitionHostPage() {
                 {questions.map((q, qIdx) => (
                   <div key={qIdx} className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="px-3 py-1 rounded-lg bg-amber-500 text-white font-bold text-xs shadow-sm">
                           Câu {q.question_order}
                         </span>
                         <select
-                          value={q.question_type || 'single_choice'}
+                          value={q.question_type === 'short_answer' ? 'fill_blank' : (q.question_type || 'single_choice')}
+                          disabled={Boolean(q._isLockedPublicTemplate)}
                           onChange={(e) => handleQuestionTypeChange(qIdx, e.target.value)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-semibold bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-semibold bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                         >
                           <option value="single_choice">Trắc nghiệm 1 đáp án</option>
                           <option value="multiple_choice">Trắc nghiệm nhiều đáp án</option>
@@ -1924,6 +1954,12 @@ export function CompetitionHostPage() {
                           <option value="fill_blank">Điền vào chỗ trống</option>
                           <option value="matching">Nối cặp</option>
                         </select>
+                        {q._isLockedPublicTemplate && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+                            <Lock className="w-3 h-3" />
+                            Mẫu công khai (Đã khóa đáp án)
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -1958,15 +1994,40 @@ export function CompetitionHostPage() {
                       <input
                         type="text"
                         required
+                        readOnly={Boolean(q._isLockedPublicTemplate)}
                         value={q.question_text}
                         onChange={(e) => handleUpdateQuestion(qIdx, 'question_text', e.target.value)}
                         placeholder={`Nhập nội dung câu hỏi số ${q.question_order}...`}
-                        className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500 text-sm bg-white font-medium"
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-sky-500 text-sm bg-white font-medium read-only:bg-slate-100 read-only:text-slate-600 read-only:cursor-not-allowed"
                       />
                     </div>
 
-                    {/* Question Answers: Matching vs Fill Blank vs Choice */}
-                    {q.question_type === 'matching' ? (
+                    {/* Question Answers: Locked Public Template vs Matching vs Fill Blank vs Choice */}
+                    {q._isLockedPublicTemplate ? (
+                      <div className="space-y-2.5 bg-white p-4 rounded-xl border border-emerald-200">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50/70 px-3 py-2 rounded-lg border border-emerald-100">
+                          <Lock className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                          <span>
+                            Đáp án đúng của câu hỏi mẫu công khai được bảo mật và tự động đối chiếu trên máy chủ khi tạo phòng. Chỉ cho phép điều chỉnh thời gian làm bài hoặc xóa khỏi phòng.
+                          </span>
+                        </div>
+                        {Array.isArray(q.options) && q.options.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                            {q.options.map((opt, optIdx) => (
+                              <div
+                                key={opt.id || optIdx}
+                                className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center gap-2 text-sm text-slate-700"
+                              >
+                                <span className="font-bold text-xs text-slate-500 w-5">
+                                  {String.fromCharCode(65 + optIdx)}.
+                                </span>
+                                <span className="flex-1 truncate">{opt.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : q.question_type === 'matching' ? (
                       <div className="space-y-3 bg-white p-4 rounded-xl border border-slate-200">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>

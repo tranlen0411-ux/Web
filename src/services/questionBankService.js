@@ -578,6 +578,97 @@ export const deleteQuestion = async (itemId) => {
   return jsonResult.data;
 };
 
+/**
+ * Tạo phòng thi Đấu trường thông qua BFF khi có chứa câu hỏi public_template của tác giả khác.
+ * Server tự hydrate đáp án đúng từ bản published_version_id trong RAM và gọi Core bằng JWT của Host.
+ * Tuyệt đối KHÔNG tự retry nếu timeout/rớt mạng để tránh tạo trùng phòng thi.
+ * @param {Object} sessionPayload
+ * @param {Object} [options]
+ * @param {number} [options.timeoutMs=25000]
+ * @returns {Promise<{ success: boolean, data?: Object, error_code?: string, message?: string, isTimeoutOrNetworkDrop?: boolean }>}
+ */
+export const createCompetitionSessionWithBankTemplates = async (sessionPayload, options = {}) => {
+  if (!sessionPayload || typeof sessionPayload !== 'object') {
+    const err = new Error('Dữ liệu tạo phòng thi không hợp lệ.');
+    err.status = 400;
+    err.errorCode = 'INVALID_INPUT';
+    throw err;
+  }
+
+  const accessToken = await getOldAccessToken();
+  const requestUrl = `${getQuestionBankBaseUrl()}/qb/competition/create-session`;
+  const timeoutMs = Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0
+    ? Number(options.timeoutMs)
+    : 25000;
+
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(requestUrl, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(sessionPayload),
+      redirect: 'error',
+      signal: controller.signal
+    });
+
+    let jsonResult;
+    try {
+      jsonResult = await response.json();
+    } catch (_err) {
+      return {
+        success: false,
+        error_code: 'HTTP_ERROR',
+        message: `Lỗi kết nối máy chủ khi tạo phòng thi (HTTP ${response.status}).`
+      };
+    }
+
+    if (!response.ok || !jsonResult || jsonResult.success !== true) {
+      return {
+        success: false,
+        error_code: jsonResult?.error_code || 'CREATE_SESSION_FAILED',
+        message: jsonResult?.message || jsonResult?.error || `Không thể tạo phòng thi (${response.status}).`
+      };
+    }
+
+    const sessionData = jsonResult.data || {};
+    if (sessionData.session_id && !sessionData.session) {
+      sessionData.session = {
+        id: sessionData.session_id,
+        room_code: sessionData.room_code,
+        title: sessionData.title,
+        mode: sessionData.mode,
+        max_participants: sessionData.max_participants,
+        question_count: sessionData.question_count,
+        reward_enabled: sessionData.reward_enabled,
+        review_enabled: sessionData.review_enabled
+      };
+    }
+
+    return {
+      success: true,
+      data: sessionData
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      success: false,
+      isTimeoutOrNetworkDrop: true,
+      error_code: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+      message: isTimeout
+        ? 'Quá thời gian chờ phản hồi khi tạo phòng thi. Vui lòng kiểm tra lại phòng vừa tạo trước khi thử lại để tránh tạo trùng.'
+        : 'Kết nối bị gián đoạn khi tạo phòng thi. Vui lòng kiểm tra lại phòng vừa tạo trước khi thử lại để tránh tạo trùng.'
+    };
+  } finally {
+    clearTimeout(timerId);
+  }
+};
+
 export const questionBankService = {
   getOldAccessToken,
   listQuestions,
@@ -590,7 +681,8 @@ export const questionBankService = {
   createQuestionVersion,
   getQuestionAuthoringDetail,
   forkQuestion,
-  deleteQuestion
+  deleteQuestion,
+  createCompetitionSessionWithBankTemplates
 };
 
 export default questionBankService;
