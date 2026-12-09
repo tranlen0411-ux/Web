@@ -2,12 +2,14 @@
 // Exam Builder V1 - Phase 3C Frontend Integrity Event HTTP Transport Helper
 // Strictly implements single-request dispatch, token resolution at send time, and failure classification.
 
+import { resolveExamQbEndpoint } from '../lib/examQbClientConfig.js';
+
 export const ALLOWED_INTEGRITY_SOURCES = Object.freeze(
   new Set(['page_hidden', 'page_visible', 'window_blur', 'window_focus'])
 );
 
-export const DEFAULT_INTEGRITY_ENDPOINT =
-  'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1/exam-record-integrity-event';
+export const INTEGRITY_FUNCTION_NAME = 'exam-record-integrity-event';
+export const DEFAULT_INTEGRITY_ENDPOINT = '';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -171,6 +173,27 @@ export async function sendIntegrityEvent({
     };
   }
 
+  // 2. Fail-Closed Environment & Endpoint Isolation Verification BEFORE resolving or sending JWT
+  const endpointResolution = resolveExamQbEndpoint(INTEGRITY_FUNCTION_NAME, {
+    overrideUrl: typeof endpoint === 'string' && endpoint.trim() ? endpoint.trim() : undefined,
+  });
+
+  if (!endpointResolution.allowed) {
+    return {
+      ok: false,
+      type: 'failed_pre_dispatch',
+      isolated: true,
+      safeErrorCode: endpointResolution.errorCode,
+      message: endpointResolution.userMessage,
+      error: {
+        code: endpointResolution.errorCode,
+        message: endpointResolution.userMessage,
+      },
+    };
+  }
+
+  const resolvedEndpoint = endpointResolution.endpointUrl;
+
   if (typeof getAccessToken !== 'function') {
     return {
       ok: false,
@@ -182,7 +205,7 @@ export async function sendIntegrityEvent({
     };
   }
 
-  // 2. Resolve token dynamically at dispatch time
+  // 3. Resolve token dynamically ONLY AFTER endpoint verification passed
   let token = null;
   try {
     token = await getAccessToken();
@@ -208,7 +231,7 @@ export async function sendIntegrityEvent({
     };
   }
 
-  // 3. Construct exact payload (NO sequence, student_id, caller_id, or extraneous fields)
+  // 4. Construct exact payload (NO sequence, student_id, caller_id, or extraneous fields)
   const payload = {
     attempt_id: attemptId.toLowerCase(),
     source,
@@ -232,10 +255,10 @@ export async function sendIntegrityEvent({
     };
   }
 
-  // 4. Execute Network Request (Protected with failure classification)
+  // 5. Execute Network Request (Protected with failure classification)
   let response;
   try {
-    response = await executeFetch(endpoint, {
+    response = await executeFetch(resolvedEndpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),

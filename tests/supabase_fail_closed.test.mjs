@@ -536,7 +536,7 @@ test('SUPABASE FAIL-CLOSED & ENVIRONMENT ISOLATION HARDENING SUITE', async (t) =
     assert.equal(parsed.failedAsExpected, true, 'Vite build Production BẮT BUỘC ném lỗi khi key chứa ngoặc kép!');
   });
 
-  // TEST 25: Build Guard chấp thuận (PASS) khi Vercel Production URL đúng + Anon Key hợp lệ
+  // TEST 25: Build Guard chấp thuận (PASS) khi Vercel Production URL đúng + Anon Key hợp lệ + Exam/QB URL hợp lệ
   await t.test('25. Build Guard PASS khi Vercel Production URL đúng + Anon Key hợp lệ', () => {
     const buildCheckScript = `
       import { spawnSync } from 'node:child_process';
@@ -544,7 +544,8 @@ test('SUPABASE FAIL-CLOSED & ENVIRONMENT ISOLATION HARDENING SUITE', async (t) =
         ...process.env,
         VERCEL_ENV: 'production',
         VITE_SUPABASE_URL: 'https://${PROD_REF}.supabase.co',
-        VITE_SUPABASE_ANON_KEY: 'valid-test-anon-key'
+        VITE_SUPABASE_ANON_KEY: 'valid-test-anon-key',
+        VITE_EXAM_QB_SUPABASE_URL: 'https://szptvqkoiphrhlionfoh.supabase.co'
       };
       const proc = spawnSync('node', ['./node_modules/vite/bin/vite.js', 'build'], { env: cleanEnv, encoding: 'utf8' });
       console.log(JSON.stringify({ passed: proc.status === 0, exitCode: proc.status }));
