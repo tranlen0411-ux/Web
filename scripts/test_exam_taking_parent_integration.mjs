@@ -260,9 +260,9 @@ async function main() {
     assert.ok(client2 instanceof Object, 'client2 created');
   });
 
-  await it('26 DEFAULT_EXAM_URL and DEFAULT_EXAM_BASE_URL target NEW project szptvqkoiphrhlionfoh', () => {
-    assert.strictEqual(DEFAULT_EXAM_URL, 'https://szptvqkoiphrhlionfoh.supabase.co');
-    assert.strictEqual(DEFAULT_EXAM_BASE_URL, 'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1');
+  await it('26 DEFAULT_EXAM_URL and DEFAULT_EXAM_BASE_URL are fail-closed empty strings (zero hardcoded Production fallback) with all 5 function names preserved', () => {
+    assert.strictEqual(DEFAULT_EXAM_URL, '');
+    assert.strictEqual(DEFAULT_EXAM_BASE_URL, '');
     assert.strictEqual(START_FUNCTION_NAME, 'exam-start-attempt');
     assert.strictEqual(SAVE_FUNCTION_NAME, 'exam-save-answer');
     assert.strictEqual(SUBMIT_FUNCTION_NAME, 'exam-submit-attempt');
@@ -270,7 +270,13 @@ async function main() {
     assert.strictEqual(LIST_ASSIGNMENTS_FUNCTION_NAME, 'exam-list-student-assignments');
   });
 
-  // 15. Runtime Transport Contracts for ALL 5 BFF Methods (27..31)
+  // 15. Runtime Transport Contracts for ALL 5 BFF Methods (27..33)
+  // Configure mocked Production environment strictly for offline fetchImpl transport verification
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  const prevExamQbUrl = process.env.VITE_EXAM_QB_SUPABASE_URL;
+  process.env.VERCEL_ENV = 'production';
+  process.env.VITE_EXAM_QB_SUPABASE_URL = 'https://szptvqkoiphrhlionfoh.supabase.co';
+  try {
   const mockToken = 'mock-core-jwt-token-runtime-xyz-789';
   const mockSupabase = {
     auth: {
@@ -577,6 +583,18 @@ async function main() {
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.safeErrorCode, 'INVALID_TOKEN');
   });
+  } finally {
+    if (prevVercelEnv === undefined) {
+      delete process.env.VERCEL_ENV;
+    } else {
+      process.env.VERCEL_ENV = prevVercelEnv;
+    }
+    if (prevExamQbUrl === undefined) {
+      delete process.env.VITE_EXAM_QB_SUPABASE_URL;
+    } else {
+      process.env.VITE_EXAM_QB_SUPABASE_URL = prevExamQbUrl;
+    }
+  }
 
   await it('34 Zero manual token persistence or console token logging in client and parent (TOKEN_LOGGING_USED=NO, MANUAL_TOKEN_PERSISTENCE_USED=NO)', () => {
     const clientSourcePath = path.resolve(__dirname, '../src/services/examStudentClient.js');

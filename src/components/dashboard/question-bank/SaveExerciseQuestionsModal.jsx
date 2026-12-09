@@ -122,6 +122,7 @@ export const SaveExerciseQuestionsModal = ({
     let successCount = 0;
     let failCount = 0;
 
+    let isolatedErrorMsg = '';
     const concurrency = 2;
     for (let i = 0; i < questionsToSave.length; i += concurrency) {
       const chunk = questionsToSave.slice(i, i + concurrency);
@@ -161,6 +162,9 @@ export const SaveExerciseQuestionsModal = ({
             successCount++;
           } catch (err) {
             console.error('Lỗi khi lưu câu hỏi bài tập vào Question Bank:', err);
+            if (err?.isEnvironmentIsolated && err?.message && !isolatedErrorMsg) {
+              isolatedErrorMsg = err.message;
+            }
             failCount++;
           } finally {
             setSavedCount((prev) => prev + 1);
@@ -176,6 +180,8 @@ export const SaveExerciseQuestionsModal = ({
         onSuccess(`Đã lưu ${successCount} câu hỏi từ bài tập vào Ngân hàng câu hỏi thành công!`);
       }
       onClose();
+    } else if (isolatedErrorMsg) {
+      setErrorMsg(isolatedErrorMsg);
     } else {
       setErrorMsg('Không thể lưu câu hỏi vào Ngân hàng. Vui lòng kiểm tra lại kết nối.');
     }

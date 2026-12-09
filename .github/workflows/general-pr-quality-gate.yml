@@ -76,6 +76,9 @@ jobs:
       - name: Run Admin academic assignments tab sync regression tests
         run: node --test tests/admin_academic_assignments_tab_sync.test.mjs
 
+      - name: Run Exam & Question Bank preview isolation tests
+        run: node --test tests/exam_qb_preview_isolation.test.mjs
+
       - name: Build main web application
         run: npm run build
 
