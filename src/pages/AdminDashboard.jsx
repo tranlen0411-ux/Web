@@ -583,12 +583,12 @@ export const AdminDashboard = () => {
 
         <button
           onClick={() => {
-            setActiveAdminTab('exercises');
+            setActiveAdminTab('academic-assignments');
             triggerSound('click');
             setSearchParams({ tab: 'academic-assignments' }, { replace: true });
           }}
           className={`flex-1 min-w-[140px] py-3 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center justify-center gap-2 ${
-            activeAdminTab === 'exercises'
+            (activeAdminTab === 'academic-assignments' || activeAdminTab === 'exercises')
               ? 'bg-emerald-500 text-white shadow-md border-b-4 border-emerald-700'
               : 'text-slate-600 hover:bg-amber-50'
           }`}
@@ -655,7 +655,7 @@ export const AdminDashboard = () => {
         </div>
       )}
 
-      {activeAdminTab === 'exercises' && (
+      {(activeAdminTab === 'academic-assignments' || activeAdminTab === 'exercises') && (
         <div className="mb-10">
           <ExerciseListTab role="admin" />
         </div>

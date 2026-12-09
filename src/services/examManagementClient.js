@@ -1,6 +1,8 @@
 // src/services/examManagementClient.js
 // Exam Builder V1 Management API Client (Admin & Teacher Authoring + Assignment BFF Transport)
 
+import { resolveExamQbEndpoint } from '../lib/examQbClientConfig.js';
+
 async function getDefaultSupabaseClient() {
   try {
     const mod = await import('../lib/supabase.js');
@@ -10,22 +12,29 @@ async function getDefaultSupabaseClient() {
   }
 }
 
-export const EXAM_MANAGEMENT_API_BASE_URL =
-  'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1/exam-management-api';
+export const EXAM_MANAGEMENT_FUNCTION_NAME = 'exam-management-api';
+export const EXAM_GRADE_MANUAL_FUNCTION_NAME = 'exam-grade-manual-attempt';
+export const EXAM_UPDATE_GRADED_FEEDBACK_FUNCTION_NAME = 'exam-update-graded-feedback';
 
-export const EXAM_GRADE_MANUAL_BASE_URL =
-  'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1/exam-grade-manual-attempt';
-
-export const EXAM_UPDATE_GRADED_FEEDBACK_BASE_URL =
-  'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1/exam-update-graded-feedback';
+// Fail-closed: zero hardcoded Production fallback URLs
+export const EXAM_MANAGEMENT_API_BASE_URL = '';
+export const EXAM_GRADE_MANUAL_BASE_URL = '';
+export const EXAM_UPDATE_GRADED_FEEDBACK_BASE_URL = '';
 
 export class ExamManagementClient {
   constructor(options = {}) {
     this.supabase = options.supabase || null;
-    this.baseUrl = options.baseUrl || EXAM_MANAGEMENT_API_BASE_URL;
-    this.gradeManualUrl = options.gradeManualUrl || EXAM_GRADE_MANUAL_BASE_URL;
-    this.updateFeedbackUrl = options.updateFeedbackUrl || EXAM_UPDATE_GRADED_FEEDBACK_BASE_URL;
+    this.baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.trim() : '';
+    this.gradeManualUrl = typeof options.gradeManualUrl === 'string' ? options.gradeManualUrl.trim() : '';
+    this.updateFeedbackUrl = typeof options.updateFeedbackUrl === 'string' ? options.updateFeedbackUrl.trim() : '';
     this.invokeFunction = options.invokeFunction || null;
+    this.fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : null;
+  }
+
+  resolveEndpointFailClosed(functionName, explicitOverrideUrl) {
+    return resolveExamQbEndpoint(functionName, {
+      overrideUrl: explicitOverrideUrl || undefined,
+    });
   }
 
 
@@ -63,11 +72,37 @@ export class ExamManagementClient {
         return result;
       }
 
-      // 2. Lấy Token xác thực CORE JWT
+      // 2. Xác thực action hợp lệ (chống path/host injection) & xác minh cô lập môi trường TRƯỚC khi đọc/gửi JWT
+      if (typeof action !== 'string' || !/^[a-z0-9-]+$/i.test(action)) {
+        return {
+          ok: false,
+          error: {
+            status: 0,
+            errorCode: 'INVALID_ACTION',
+            message: 'Hành động quản lý đề thi không hợp lệ.',
+          },
+        };
+      }
+
+      const resolution = this.resolveEndpointFailClosed(EXAM_MANAGEMENT_FUNCTION_NAME, this.baseUrl);
+      if (!resolution.allowed) {
+        return {
+          ok: false,
+          isolated: true,
+          error: {
+            status: 0,
+            errorCode: resolution.errorCode,
+            isolated: true,
+            message: resolution.userMessage,
+          },
+        };
+      }
+
+      // 3. Lấy Token xác thực CORE JWT sau khi endpoint đã được xác minh
       const token = await this.getAccessToken();
 
-      // 3. Xây dựng URL
-      const url = new URL(`${this.baseUrl}/${action}`);
+      // 4. Xây dựng URL
+      const url = new URL(`${resolution.endpointUrl}/${action}`);
       Object.entries(queryParams).forEach(([key, val]) => {
         if (val !== undefined && val !== null && String(val).trim() !== '') {
           url.searchParams.set(key, String(val).trim());
@@ -89,7 +124,8 @@ export class ExamManagementClient {
         options.body = JSON.stringify(payload);
       }
 
-      const response = await fetch(url.toString(), options);
+      const executeFetch = this.fetchImpl || globalThis.fetch;
+      const response = await executeFetch(url.toString(), options);
       let jsonResult;
       try {
         jsonResult = await response.json();
@@ -227,10 +263,25 @@ export class ExamManagementClient {
         });
       }
 
-      const token = await this.getAccessToken();
-      const url = this.gradeManualUrl || EXAM_GRADE_MANUAL_BASE_URL;
+      const resolution = this.resolveEndpointFailClosed(EXAM_GRADE_MANUAL_FUNCTION_NAME, this.gradeManualUrl);
+      if (!resolution.allowed) {
+        return {
+          ok: false,
+          isolated: true,
+          error: {
+            status: 0,
+            errorCode: resolution.errorCode,
+            isolated: true,
+            message: resolution.userMessage,
+          },
+        };
+      }
 
-      const response = await fetch(url, {
+      const token = await this.getAccessToken();
+      const url = resolution.endpointUrl;
+      const executeFetch = this.fetchImpl || globalThis.fetch;
+
+      const response = await executeFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -294,10 +345,28 @@ export class ExamManagementClient {
         });
       }
 
-      const token = await this.getAccessToken();
-      const url = this.updateFeedbackUrl || EXAM_UPDATE_GRADED_FEEDBACK_BASE_URL;
+      const resolution = this.resolveEndpointFailClosed(
+        EXAM_UPDATE_GRADED_FEEDBACK_FUNCTION_NAME,
+        this.updateFeedbackUrl
+      );
+      if (!resolution.allowed) {
+        return {
+          ok: false,
+          isolated: true,
+          error: {
+            status: 0,
+            errorCode: resolution.errorCode,
+            isolated: true,
+            message: resolution.userMessage,
+          },
+        };
+      }
 
-      const response = await fetch(url, {
+      const token = await this.getAccessToken();
+      const url = resolution.endpointUrl;
+      const executeFetch = this.fetchImpl || globalThis.fetch;
+
+      const response = await executeFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

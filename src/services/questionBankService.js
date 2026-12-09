@@ -1,9 +1,26 @@
 // src/services/questionBankService.js
 // Question Bank Client Service V2A (Read-Only + Authoring Create Integration)
 
-import { supabase } from '../lib/supabase';
+import { supabase } from '../lib/supabase.js';
+import { resolveExamQbEndpoint } from '../lib/examQbClientConfig.js';
 
-const QUESTION_BANK_BASE_URL = 'https://szptvqkoiphrhlionfoh.supabase.co/functions/v1/question-bank-api';
+export const QUESTION_BANK_FUNCTION_NAME = 'question-bank-api';
+
+/**
+ * Resolves and verifies Question Bank endpoint fail-closed BEFORE reading or sending any JWT.
+ * Zero hardcoded Production fallback URL.
+ */
+export function resolveQuestionBankBaseUrl(options = {}) {
+  const resolution = resolveExamQbEndpoint(QUESTION_BANK_FUNCTION_NAME, options);
+  if (!resolution.allowed) {
+    const err = new Error(resolution.userMessage);
+    err.status = 0;
+    err.errorCode = resolution.errorCode;
+    err.isEnvironmentIsolated = true;
+    throw err;
+  }
+  return resolution.endpointUrl;
+}
 
 const ALLOWED_LIST_PARAMS = [
   'page',
@@ -35,6 +52,7 @@ export const getOldAccessToken = async () => {
  * @returns {Promise<{ items: Array, total_count: number, page: number, page_size: number }>}
  */
 export const listQuestions = async (filters = {}) => {
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
   const searchParams = new URLSearchParams();
 
@@ -46,7 +64,7 @@ export const listQuestions = async (filters = {}) => {
   }
 
   const queryString = searchParams.toString();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions${queryString ? `?${queryString}` : ''}`;
+  const requestUrl = `${baseUrl}/qb/questions${queryString ? `?${queryString}` : ''}`;
 
   const response = await fetch(requestUrl, {
     method: 'GET',
@@ -81,8 +99,9 @@ export const createQuestion = async (payload) => {
     throw new Error('Dữ liệu câu hỏi không hợp lệ.');
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions`;
+  const requestUrl = `${baseUrl}/qb/questions`;
 
   const response = await fetch(requestUrl, {
     method: 'POST',
@@ -119,8 +138,9 @@ export const archiveQuestion = async (itemId) => {
     throw new Error('ID câu hỏi không hợp lệ.');
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}/archive`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}/archive`;
 
   const response = await fetch(requestUrl, {
     method: 'PATCH',
@@ -155,8 +175,9 @@ export const restoreQuestion = async (itemId) => {
     throw new Error('ID câu hỏi không hợp lệ.');
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}/restore`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}/restore`;
 
   const response = await fetch(requestUrl, {
     method: 'PATCH',
@@ -194,8 +215,9 @@ export const publishQuestion = async (itemId) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}/publish`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}/publish`;
 
   const response = await fetch(requestUrl, {
     method: 'PATCH',
@@ -239,8 +261,9 @@ export const listQuestionVersions = async (itemId) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}/versions`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}/versions`;
 
   const response = await fetch(requestUrl, {
     method: 'GET',
@@ -285,6 +308,7 @@ export const getQuestionAuthoringDetail = async (itemId, versionId) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
   const searchParams = new URLSearchParams();
   if (versionId && typeof versionId === 'string' && versionId.trim() !== '') {
@@ -292,7 +316,7 @@ export const getQuestionAuthoringDetail = async (itemId, versionId) => {
   }
 
   const queryString = searchParams.toString();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/authoring/questions/${encodeURIComponent(itemId)}${queryString ? `?${queryString}` : ''}`;
+  const requestUrl = `${baseUrl}/qb/authoring/questions/${encodeURIComponent(itemId)}${queryString ? `?${queryString}` : ''}`;
 
   const response = await fetch(requestUrl, {
     method: 'GET',
@@ -344,8 +368,9 @@ export const updateQuestionVisibility = async (itemId, visibility) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}/metadata`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}/metadata`;
 
   const response = await fetch(requestUrl, {
     method: 'PATCH',
@@ -392,8 +417,9 @@ export const forkQuestion = async (sourceVersionId, overrides = {}) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/versions/${encodeURIComponent(sourceVersionId)}/fork`;
+  const requestUrl = `${baseUrl}/qb/versions/${encodeURIComponent(sourceVersionId)}/fork`;
 
   const response = await fetch(requestUrl, {
     method: 'POST',
@@ -443,8 +469,9 @@ export const deleteQuestion = async (itemId) => {
     throw err;
   }
 
+  const baseUrl = resolveQuestionBankBaseUrl();
   const accessToken = await getOldAccessToken();
-  const requestUrl = `${QUESTION_BANK_BASE_URL}/qb/questions/${encodeURIComponent(itemId)}`;
+  const requestUrl = `${baseUrl}/qb/questions/${encodeURIComponent(itemId)}`;
 
   const response = await fetch(requestUrl, {
     method: 'DELETE',

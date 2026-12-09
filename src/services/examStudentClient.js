@@ -1,3 +1,5 @@
+import { resolveExamQbEndpoint } from '../lib/examQbClientConfig.js';
+
 async function getDefaultSupabaseClient() {
   try {
     const mod = await import('../lib/supabase.js');
@@ -7,8 +9,9 @@ async function getDefaultSupabaseClient() {
   }
 }
 
-export const DEFAULT_EXAM_URL = 'https://szptvqkoiphrhlionfoh.supabase.co';
-export const DEFAULT_EXAM_BASE_URL = `${DEFAULT_EXAM_URL}/functions/v1`;
+// Fail-closed: zero hardcoded Production fallback URLs
+export const DEFAULT_EXAM_URL = '';
+export const DEFAULT_EXAM_BASE_URL = '';
 
 export const START_FUNCTION_NAME = 'exam-start-attempt';
 export const SAVE_FUNCTION_NAME = 'exam-save-answer';
@@ -84,6 +87,10 @@ const SAFE_STUDENT_ERROR_CODES = Object.freeze(
     'INVALID_VERSION_STATE',
     'ERR_RESULT_NOT_FINAL',
     'RESULT_NOT_FINAL',
+    'ENV_ISOLATION_BLOCKED',
+    'EXAM_QB_CONFIG_MISSING',
+    'EXAM_QB_CONFIG_INVALID',
+    'STAGING_ENDPOINT_NOT_VERIFIED',
     'INTERNAL_ERROR',
   ])
 );
@@ -101,6 +108,10 @@ export const SAFE_GET_ATTEMPT_QUESTIONS_ERROR_CODES = Object.freeze(
     'CLASS_ACCESS_DENIED',
     'ERR_ATTEMPT_ALREADY_FINALIZED',
     'ERR_ATTEMPT_EXPIRED',
+    'ENV_ISOLATION_BLOCKED',
+    'EXAM_QB_CONFIG_MISSING',
+    'EXAM_QB_CONFIG_INVALID',
+    'STAGING_ENDPOINT_NOT_VERIFIED',
     'INTERNAL_ERROR',
   ])
 );
@@ -574,6 +585,8 @@ export function sanitizeClientError(err, responseData = null) {
     type: safeHttpStatus ? 'failed_http' : 'failed_client',
     ...(safeHttpStatus !== null ? { safeHttpStatus } : {}),
     safeErrorCode,
+    ...(err?.isolated ? { isolated: true } : {}),
+    ...(err?.isolated && typeof err?.userMessage === 'string' ? { userMessage: err.userMessage } : {}),
   };
 }
 
@@ -645,6 +658,8 @@ export function sanitizeGetAttemptQuestionsError(err, responseData = null) {
     type: safeHttpStatus ? 'failed_http' : 'failed_client',
     ...(safeHttpStatus !== null ? { safeHttpStatus } : {}),
     safeErrorCode,
+    ...(err?.isolated ? { isolated: true } : {}),
+    ...(err?.isolated && typeof err?.userMessage === 'string' ? { userMessage: err.userMessage } : {}),
   };
 }
 
@@ -670,13 +685,31 @@ export class ExamStudentClient {
     this.#examUrl =
       typeof examUrl === 'string' && examUrl.trim()
         ? examUrl.trim().replace(/\/$/, '')
-        : DEFAULT_EXAM_URL;
+        : '';
     this.#fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
 
     if (typeof invokeFunction === 'function') {
       this.#invokeFunction = invokeFunction;
     } else {
       this.#invokeFunction = async (fnName, { body } = {}) => {
+        // 1. Fail-Closed Environment & Endpoint Isolation Verification BEFORE reading or sending JWT
+        const resolution = resolveExamQbEndpoint(fnName, {
+          overrideUrl: this.#examUrl || undefined,
+        });
+
+        if (!resolution.allowed) {
+          return {
+            data: null,
+            error: {
+              status: 0,
+              code: resolution.errorCode,
+              isolated: true,
+              userMessage: resolution.userMessage,
+            },
+          };
+        }
+
+        // 2. Resolve token ONLY AFTER endpoint verification passed
         let token = null;
         if (this.#getAccessToken) {
           token = await this.#getAccessToken();
@@ -701,7 +734,7 @@ export class ExamStudentClient {
           };
         }
 
-        const endpoint = `${this.#examUrl}/functions/v1/${fnName}`;
+        const endpoint = resolution.endpointUrl;
         const executeFetch = this.#fetchImpl || globalThis.fetch;
 
         if (typeof executeFetch !== 'function') {

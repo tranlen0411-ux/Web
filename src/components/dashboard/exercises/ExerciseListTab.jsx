@@ -78,6 +78,8 @@ export const ExerciseListTab = ({ role = 'student', onLoaded }) => {
       const res = await client.listStudentExamAssignments();
       if (res && res.ok && res.data && Array.isArray(res.data.assignments)) {
         setExamAssignments(res.data.assignments);
+      } else if (res && res.isolated && res.userMessage) {
+        setExamAssignmentsError(res.userMessage);
       } else {
         setExamAssignmentsError(FRIENDLY_EXAM_ASSIGNMENTS_ERROR_MSG);
       }

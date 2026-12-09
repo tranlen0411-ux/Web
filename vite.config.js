@@ -3,6 +3,20 @@ import react from '@vitejs/plugin-react';
 
 const STAGING_REF = 'rcqgxmcqolxbrahhyxji';
 const PROD_REF = 'nddimmxpymipalpxlops';
+const EXAM_QB_PROD_REF = 'szptvqkoiphrhlionfoh';
+const ALLOWED_EXAM_QB_ENDPOINTS = new Set([
+  'question-bank-api',
+  'exam-management-api',
+  'exam-grade-manual-attempt',
+  'exam-update-graded-feedback',
+  'exam-record-integrity-event',
+  'exam-start-attempt',
+  'exam-save-answer',
+  'exam-submit-attempt',
+  'exam-get-attempt-questions',
+  'exam-list-student-assignments',
+  'exam-get-student-attempt-result',
+]);
 
 /**
  * Strictly extract and validate project ref from Supabase URL:
@@ -88,6 +102,62 @@ function supabaseBuildGuardPlugin() {
         throw new Error(
           `[SECURITY BUILD GUARD] Production Supabase project (${PROD_REF}) cannot be bundled outside official Vercel Production environment!`
         );
+      }
+
+      // Exam Builder & Question Bank isolation build guard:
+      const examQbUrl = process.env.VITE_EXAM_QB_SUPABASE_URL;
+      const hasExamQbUrl = typeof examQbUrl === 'string' && examQbUrl.trim().length > 0;
+      const examQbRef = hasExamQbUrl ? getProjectRef(examQbUrl) : null;
+
+      if (hasExamQbUrl && !examQbRef) {
+        throw new Error(
+          `[SECURITY BUILD GUARD] Invalid or malformed VITE_EXAM_QB_SUPABASE_URL! Must strictly match https://<project-ref>.supabase.co with no quotes, path, or query.`
+        );
+      }
+
+      if (examQbRef === EXAM_QB_PROD_REF && vercelEnv !== 'production') {
+        throw new Error(
+          `[SECURITY BUILD GUARD] Production Exam Builder project (${EXAM_QB_PROD_REF}) cannot be bundled outside official Vercel Production environment!`
+        );
+      }
+
+      if (examQbRef === PROD_REF) {
+        throw new Error(
+          `[SECURITY BUILD GUARD] VITE_EXAM_QB_SUPABASE_URL cannot target Core Production project (${PROD_REF}).`
+        );
+      }
+
+      if (vercelEnv === 'preview' && hasExamQbUrl && examQbRef !== STAGING_REF) {
+        throw new Error(
+          `[SECURITY BUILD GUARD] Preview VITE_EXAM_QB_SUPABASE_URL must strictly use Staging project (${STAGING_REF}). Detected ref: ${examQbRef}.`
+        );
+      }
+
+      if (vercelEnv === 'production') {
+        if (!hasExamQbUrl) {
+          throw new Error(
+            `[SECURITY BUILD GUARD] Production build rejected! ` +
+            `Production requires explicit VITE_EXAM_QB_SUPABASE_URL targeting Production Exam Builder (${EXAM_QB_PROD_REF}).`
+          );
+        }
+        if (examQbRef !== EXAM_QB_PROD_REF) {
+          throw new Error(
+            `[SECURITY BUILD GUARD] Production VITE_EXAM_QB_SUPABASE_URL must strictly use Production Exam Builder project (${EXAM_QB_PROD_REF}). Detected ref: ${examQbRef}.`
+          );
+        }
+      }
+
+      const rawVerifiedEndpoints = process.env.VITE_EXAM_QB_STAGING_VERIFIED_ENDPOINTS;
+      if (typeof rawVerifiedEndpoints === 'string' && rawVerifiedEndpoints.trim().length > 0) {
+        const invalidEndpoints = rawVerifiedEndpoints
+          .split(',')
+          .map((item) => item.trim())
+          .filter((item) => item && !ALLOWED_EXAM_QB_ENDPOINTS.has(item));
+        if (invalidEndpoints.length > 0) {
+          throw new Error(
+            `[SECURITY BUILD GUARD] VITE_EXAM_QB_STAGING_VERIFIED_ENDPOINTS contains unsupported endpoint names: ${invalidEndpoints.join(', ')}.`
+          );
+        }
       }
     }
   };
