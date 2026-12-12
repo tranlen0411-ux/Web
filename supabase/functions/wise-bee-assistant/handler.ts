@@ -2,12 +2,18 @@
 // Wise Bee Gemini V1 (R2-B3A) — Edge Function Request Orchestrator (Mock Provider Only, Zero Chat Logging)
 // Pure TypeScript module (zero remote URL imports) for both Deno Edge Runtime and Node.js Contract Tests.
 
-import { verifyCallerAndAuthorizeRole } from './auth.ts';
+import {
+  authorizeVerifiedCallerProfile,
+  inspectBearerTokenPreAuth,
+  verifyCallerJwtOnly,
+} from './auth.ts';
 import type {
   CallerAuthVerificationClient,
   ServerProfileDirectory,
 } from './auth.ts';
+import { buildRuntimeConfigFromDbRow } from './contracts.ts';
 import type {
+  WiseBeeAssistantConfig,
   WiseBeeErrorCode,
   WiseBeeErrorResponse,
   WiseBeeSuccessResponse,
@@ -18,10 +24,14 @@ import {
   validateAndSanitizeAssistantOutput,
 } from './guardrails.ts';
 import type { WiseBeeAiProvider } from './mockProvider.ts';
+import { PostgresRpcWiseBeeQuotaStore } from './stateMachine.ts';
 import type {
   MarkDispatchingResult,
   WiseBeeQuotaStore,
+  WiseBeeRpcClient,
 } from './stateMachine.ts';
+
+export const MAX_RAW_REQUEST_BODY_BYTES = 16_384;
 
 export const BASE_CORS_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -132,16 +142,219 @@ export interface OperationalTelemetryLogEntry {
   costAnomalyFlag: boolean;
 }
 
+export interface QuotaStoreLoaderSuccess {
+  ok: true;
+  quotaStore: WiseBeeQuotaStore;
+}
+
+export interface QuotaStoreLoaderFailure {
+  ok: false;
+  httpStatus: 500 | 503;
+  errorCode: WiseBeeErrorCode;
+  message: string;
+}
+
+export type QuotaStoreLoaderResult = QuotaStoreLoaderSuccess | QuotaStoreLoaderFailure;
+
 export interface WiseBeeHandlerDependencies {
   authClient: CallerAuthVerificationClient;
   profileDirectory: ServerProfileDirectory;
-  quotaStore: WiseBeeQuotaStore;
+  quotaStore?: WiseBeeQuotaStore;
+  loadQuotaStoreAfterAuth?: () => Promise<QuotaStoreLoaderResult>;
   aiProvider: WiseBeeAiProvider;
   allowedOrigins?: readonly string[];
   requireOriginHeader?: boolean;
+  requireStrictJwtStructure?: boolean;
+  maxRawBodyBytes?: number;
   nowMs?: () => number;
   preDispatchCheck?: (reservationId: string) => Promise<{ ok: boolean; reason?: string }>;
   telemetryLogger?: (entry: OperationalTelemetryLogEntry) => void;
+}
+
+export type RawBodyJsonParseResult =
+  | {
+      ok: true;
+      body: Record<string, unknown>;
+      rawByteLength: number;
+    }
+  | {
+      ok: false;
+      httpStatus: 400 | 413;
+      errorCode: 'INVALID_JSON_BODY' | 'PAYLOAD_BYTES_EXCEEDED';
+      message: string;
+    };
+
+async function cancelRequestBodySafely(req: Request): Promise<void> {
+  try {
+    if (req.body && !req.bodyUsed) {
+      await req.body.cancel();
+    }
+  } catch {
+    // Ignore stream cancellation errors
+  }
+}
+
+function isJsonContentType(contentTypeHeader: string | null): boolean {
+  if (!contentTypeHeader || typeof contentTypeHeader !== 'string') {
+    return false;
+  }
+  const mediaType = contentTypeHeader.split(';')[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json';
+}
+
+/**
+ * Enforces `Content-Type: application/json` and a hard raw HTTP body byte limit
+ * (default 16,384 bytes) BEFORE full JSON parsing.
+ *
+ * - Rejects oversized `Content-Length` immediately without reading the body stream.
+ * - Streams chunked/unknown-length bodies via `ReadableStreamDefaultReader` and cancels
+ *   the stream immediately as soon as cumulative bytes exceed `maxBytes`.
+ * - Never logs request body content.
+ */
+export async function readAndParseJsonBodyWithLimit(
+  req: Request,
+  maxBytes: number = MAX_RAW_REQUEST_BODY_BYTES
+): Promise<RawBodyJsonParseResult> {
+  if (!isJsonContentType(req.headers.get('content-type'))) {
+    await cancelRequestBodySafely(req);
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Yêu cầu header Content-Type phải là application/json.',
+    };
+  }
+
+  const rawContentLength = req.headers.get('content-length');
+  if (rawContentLength !== null && rawContentLength.trim() !== '') {
+    const trimmedLen = rawContentLength.trim();
+    if (!/^\d+$/.test(trimmedLen)) {
+      await cancelRequestBodySafely(req);
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: 'INVALID_JSON_BODY',
+        message: 'Header Content-Length không hợp lệ.',
+      };
+    }
+    const declaredBytes = Number(trimmedLen);
+    if (!Number.isSafeInteger(declaredBytes) || declaredBytes > maxBytes) {
+      await cancelRequestBodySafely(req);
+      return {
+        ok: false,
+        httpStatus: 413,
+        errorCode: 'PAYLOAD_BYTES_EXCEEDED',
+        message: `Dung lượng dữ liệu gửi lên vượt quá giới hạn ${maxBytes} bytes.`,
+      };
+    }
+  }
+
+  if (!req.body) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Dữ liệu gửi lên không đúng định dạng JSON.',
+    };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore stream cancellation error
+        }
+        return {
+          ok: false,
+          httpStatus: 413,
+          errorCode: 'PAYLOAD_BYTES_EXCEEDED',
+          message: `Dung lượng dữ liệu gửi lên vượt quá giới hạn ${maxBytes} bytes.`,
+        };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore stream cancellation error
+    }
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Không thể đọc dữ liệu yêu cầu.',
+    };
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release error
+    }
+  }
+
+  if (totalBytes === 0) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Dữ liệu gửi lên không đúng định dạng JSON.',
+    };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  let decodedText: string;
+  try {
+    decodedText = new TextDecoder('utf-8', { fatal: true }).decode(combined);
+  } catch {
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Dữ liệu gửi lên không phải mã hóa UTF-8 hợp lệ.',
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(decodedText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: 'INVALID_JSON_BODY',
+        message: 'Dữ liệu gửi lên không đúng định dạng JSON.',
+      };
+    }
+    return {
+      ok: true,
+      body: parsed as Record<string, unknown>,
+      rawByteLength: totalBytes,
+    };
+  } catch {
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_JSON_BODY',
+      message: 'Dữ liệu gửi lên không đúng định dạng JSON.',
+    };
+  }
 }
 
 function jsonErrorResponse(
@@ -234,6 +447,7 @@ export async function handleWiseBeeAssistantRequest(
   ): Response => jsonErrorResponse(httpStatus, requestId, errorCode, message, retryable, corsDecision.headers);
 
   if (req.method !== 'POST') {
+    await cancelRequestBodySafely(req);
     emitLog({
       httpStatus: 405,
       outcomeStatus: 'REJECTED_METHOD',
@@ -247,59 +461,48 @@ export async function handleWiseBeeAssistantRequest(
     );
   }
 
-  const config = deps.quotaStore.getConfig();
+  const strictJwt = deps.requireStrictJwtStructure === true;
 
-  // 1. Check Circuit Breaker & Feature Gates FIRST (Fail-Closed)
-  if (config.circuitBreakerTripped) {
+  // 1. Pre-Auth Bearer Check (Zero I/O, Zero Body Read, Zero service_role DB)
+  const preAuthCheck = inspectBearerTokenPreAuth(req, {
+    requireStrictJwtStructure: strictJwt,
+  });
+  if (!preAuthCheck.ok) {
+    await cancelRequestBodySafely(req);
     emitLog({
-      httpStatus: 503,
-      outcomeStatus: 'REJECTED_CIRCUIT_BREAKER',
-      errorCode: 'CIRCUIT_BREAKER_TRIPPED',
+      httpStatus: preAuthCheck.httpStatus,
+      outcomeStatus: 'REJECTED_PRE_AUTH_BEARER',
+      errorCode: preAuthCheck.errorCode,
     });
     return respondError(
-      503,
+      preAuthCheck.httpStatus,
       null,
-      'CIRCUIT_BREAKER_TRIPPED',
-      'Trợ lý Ong Thông Thái đã tự động tạm ngưng do phát hiện bất thường về dự toán chi phí/token.'
+      preAuthCheck.errorCode,
+      preAuthCheck.message
     );
   }
 
-  if (!config.wiseBeeEnabled || !config.productionGateEnabled) {
+  // 2. Enforce Content-Type & Hard Raw HTTP Body Size Limit (<= 16 KB) BEFORE full JSON parse & DB
+  const bodyResult = await readAndParseJsonBodyWithLimit(
+    req,
+    deps.maxRawBodyBytes ?? MAX_RAW_REQUEST_BODY_BYTES
+  );
+  if (!bodyResult.ok) {
     emitLog({
-      httpStatus: 503,
-      outcomeStatus: 'REJECTED_FEATURE_DISABLED',
-      errorCode: 'FEATURE_DISABLED',
+      httpStatus: bodyResult.httpStatus,
+      outcomeStatus:
+        bodyResult.httpStatus === 413 ? 'REJECTED_RAW_BODY_TOO_LARGE' : 'REJECTED_INVALID_JSON',
+      errorCode: bodyResult.errorCode,
     });
     return respondError(
-      503,
+      bodyResult.httpStatus,
       null,
-      'FEATURE_DISABLED',
-      'Tính năng Trợ lý Ong Thông Thái hiện đang tắt.'
+      bodyResult.errorCode,
+      bodyResult.message
     );
   }
 
-  // 2. Parse JSON Body safely
-  let rawBody: Record<string, unknown>;
-  try {
-    const parsed = await req.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Body is not a plain JSON object');
-    }
-    rawBody = parsed as Record<string, unknown>;
-  } catch (_err) {
-    emitLog({
-      httpStatus: 400,
-      outcomeStatus: 'REJECTED_INVALID_JSON',
-      errorCode: 'INVALID_JSON_BODY',
-    });
-    return respondError(
-      400,
-      null,
-      'INVALID_JSON_BODY',
-      'Dữ liệu gửi lên không đúng định dạng JSON.'
-    );
-  }
-
+  const rawBody = bodyResult.body;
   const candidateReqId =
     typeof rawBody.requestId === 'string'
       ? rawBody.requestId
@@ -307,11 +510,115 @@ export async function handleWiseBeeAssistantRequest(
         ? rawBody.request_id
         : null;
 
-  // 3. Server-Side Authentication & Role Authorization (Never trusts client userId/role)
-  const authResult = await verifyCallerAndAuthorizeRole(
+  // 3. Server-Side JWT Authentication via Supabase Auth ANON client (Zero service_role DB before auth)
+  const jwtAuthResult = await verifyCallerJwtOnly(req, deps.authClient, {
+    requireStrictJwtStructure: strictJwt,
+  });
+  if (!jwtAuthResult.ok) {
+    emitLog({
+      requestId: candidateReqId,
+      httpStatus: jwtAuthResult.httpStatus,
+      outcomeStatus: 'REJECTED_AUTH_JWT',
+      errorCode: jwtAuthResult.errorCode,
+    });
+    return respondError(
+      jwtAuthResult.httpStatus,
+      candidateReqId,
+      jwtAuthResult.errorCode,
+      jwtAuthResult.message
+    );
+  }
+
+  // 4. ONLY AFTER JWT VERIFICATION: Load authoritative DB config via service_role & check Fail-Closed Gates
+  let activeQuotaStore: WiseBeeQuotaStore;
+  if (deps.loadQuotaStoreAfterAuth) {
+    let loadedStore: QuotaStoreLoaderResult;
+    try {
+      loadedStore = await deps.loadQuotaStoreAfterAuth();
+    } catch (_loadErr) {
+      emitLog({
+        requestId: candidateReqId,
+        httpStatus: 503,
+        outcomeStatus: 'REJECTED_RUNTIME_CONFIG_LOAD_ERROR',
+        errorCode: 'FEATURE_DISABLED',
+      });
+      return respondError(
+        503,
+        candidateReqId,
+        'FEATURE_DISABLED',
+        'Lỗi kết nối khi nạp cấu hình vận hành Ong Thông Thái (Fail-Closed).'
+      );
+    }
+
+    if (!loadedStore.ok) {
+      emitLog({
+        requestId: candidateReqId,
+        httpStatus: loadedStore.httpStatus,
+        outcomeStatus: 'REJECTED_RUNTIME_CONFIG_UNAVAILABLE',
+        errorCode: loadedStore.errorCode,
+      });
+      return respondError(
+        loadedStore.httpStatus,
+        candidateReqId,
+        loadedStore.errorCode,
+        loadedStore.message
+      );
+    }
+    activeQuotaStore = loadedStore.quotaStore;
+  } else if (deps.quotaStore) {
+    activeQuotaStore = deps.quotaStore;
+  } else {
+    emitLog({
+      requestId: candidateReqId,
+      httpStatus: 500,
+      outcomeStatus: 'REJECTED_MISSING_QUOTA_STORE',
+      errorCode: 'INTERNAL_ERROR',
+    });
+    return respondError(
+      500,
+      candidateReqId,
+      'INTERNAL_ERROR',
+      'Cấu hình máy chủ chưa sẵn sàng (Fail-Closed).'
+    );
+  }
+
+  const config = activeQuotaStore.getConfig();
+
+  if (config.circuitBreakerTripped) {
+    emitLog({
+      requestId: candidateReqId,
+      httpStatus: 503,
+      outcomeStatus: 'REJECTED_CIRCUIT_BREAKER',
+      errorCode: 'CIRCUIT_BREAKER_TRIPPED',
+    });
+    return respondError(
+      503,
+      candidateReqId,
+      'CIRCUIT_BREAKER_TRIPPED',
+      'Trợ lý Ong Thông Thái đã tự động tạm ngưng do phát hiện bất thường về dự toán chi phí/token.'
+    );
+  }
+
+  if (!config.wiseBeeEnabled || !config.productionGateEnabled) {
+    emitLog({
+      requestId: candidateReqId,
+      httpStatus: 503,
+      outcomeStatus: 'REJECTED_FEATURE_DISABLED',
+      errorCode: 'FEATURE_DISABLED',
+    });
+    return respondError(
+      503,
+      candidateReqId,
+      'FEATURE_DISABLED',
+      'Tính năng Trợ lý Ong Thông Thái hiện đang tắt.'
+    );
+  }
+
+  // 5. Server-Side Profile Authorization & Anti-Spoofing (Never trusts client userId/role)
+  const authResult = await authorizeVerifiedCallerProfile(
     req,
     rawBody,
-    deps.authClient,
+    jwtAuthResult.callerId,
     deps.profileDirectory,
     config
   );
@@ -333,7 +640,7 @@ export async function handleWiseBeeAssistantRequest(
 
   const caller = authResult.context;
 
-  // 4. Input Guardrails & Conservative Upper-Bound Token/Cost Projection
+  // 6. Input Guardrails & Conservative Upper-Bound Token/Cost Projection
   const currentNowMs = deps.nowMs ? deps.nowMs() : Date.now();
   const validation = validateAndProjectInput(rawBody, config, currentNowMs);
   if (!validation.ok) {
@@ -357,8 +664,8 @@ export async function handleWiseBeeAssistantRequest(
       ? rawBody.requestSignature
       : req.headers.get('x-wise-bee-request-sig') ?? undefined;
 
-  // 5. Atomic Quota Reservation (`RESERVED` state)
-  const reserveResult = await deps.quotaStore.ReserveQuota({
+  // 7. Atomic Quota Reservation (`RESERVED` state)
+  const reserveResult = await activeQuotaStore.ReserveQuota({
     caller,
     requestId: validation.requestId,
     requestIssuedAtMs: validation.requestIssuedAtMs,
@@ -389,13 +696,13 @@ export async function handleWiseBeeAssistantRequest(
 
   const reservation = reserveResult.reservation;
 
-  // 6. Optional Pre-Dispatch Check (Before MarkDispatching is called)
+  // 8. Optional Pre-Dispatch Check (Before MarkDispatching is called)
   if (deps.preDispatchCheck) {
     const preCheck = await deps.preDispatchCheck(reservation.reservationId);
     if (!preCheck.ok) {
       let finalizeFailed = false;
       try {
-        await deps.quotaStore.FinalizeReservation({
+        await activeQuotaStore.FinalizeReservation({
           callerId: caller.callerId,
           reservationId: reservation.reservationId,
           outcome: 'RELEASE_PRE_DISPATCH',
@@ -429,10 +736,10 @@ export async function handleWiseBeeAssistantRequest(
     }
   }
 
-  // 7. Durable Transition `RESERVED -> DISPATCHING` BEFORE calling AI Provider
+  // 9. Durable Transition `RESERVED -> DISPATCHING` BEFORE calling AI Provider
   let markRes: MarkDispatchingResult;
   try {
-    markRes = await deps.quotaStore.MarkDispatching({
+    markRes = await activeQuotaStore.MarkDispatching({
       callerId: caller.callerId,
       reservationId: reservation.reservationId,
       nowMs: deps.nowMs ? deps.nowMs() : Date.now(),
@@ -474,7 +781,7 @@ export async function handleWiseBeeAssistantRequest(
     if (markRes.verifiedStillReservedPreDispatch === true) {
       let finalizeFailed = false;
       try {
-        await deps.quotaStore.FinalizeReservation({
+        await activeQuotaStore.FinalizeReservation({
           callerId: caller.callerId,
           reservationId: reservation.reservationId,
           outcome: 'RELEASE_PRE_DISPATCH',
@@ -530,7 +837,7 @@ export async function handleWiseBeeAssistantRequest(
     );
   }
 
-  // 8. Invoke AI Provider (Mock in tests/dev or Real Gemini REST API when configured; zero tools; zero thinking budget)
+  // 10. Invoke AI Provider (Mock in tests/dev or Real Gemini REST API when configured; zero tools; zero thinking budget)
   const providerOutcome = await deps.aiProvider.generatePedagogicalHint({
     reservationId: reservation.reservationId,
     requestId: validation.requestId,
@@ -554,7 +861,7 @@ export async function handleWiseBeeAssistantRequest(
     ) {
       let finalizeFailed = false;
       try {
-        await deps.quotaStore.FinalizeReservation({
+        await activeQuotaStore.FinalizeReservation({
           callerId: caller.callerId,
           reservationId: reservation.reservationId,
           outcome: 'PROVIDER_REJECTED_UNBILLED',
@@ -591,7 +898,7 @@ export async function handleWiseBeeAssistantRequest(
     // Transition to UNCONFIRMED_CONSUMED (Fail-Closed: DO NOT refund daily quota or reserved cost!)
     let finalizeFailed = false;
     try {
-      await deps.quotaStore.FinalizeReservation({
+      await activeQuotaStore.FinalizeReservation({
         callerId: caller.callerId,
         reservationId: reservation.reservationId,
         outcome: 'UNCONFIRMED_CONSUMED',
@@ -633,17 +940,17 @@ export async function handleWiseBeeAssistantRequest(
     );
   }
 
-  // 9. Evaluate Verified Token Usage & Unclipped Cost Accounting
+  // 11. Evaluate Verified Token Usage & Unclipped Cost Accounting
   const { verifiedUsage, breakdown } = evaluateProviderUsageAndCost(
     providerOutcome.usageMetadata,
     reservation.reservedCostMicros,
     config
   );
 
-  // 10. Finalize Reservation (`COMMIT`) — standardized fail-closed handling on DB/RPC transport error
+  // 12. Finalize Reservation (`COMMIT`) — standardized fail-closed handling on DB/RPC transport error
   let finalized;
   try {
-    finalized = await deps.quotaStore.FinalizeReservation({
+    finalized = await activeQuotaStore.FinalizeReservation({
       callerId: caller.callerId,
       reservationId: reservation.reservationId,
       outcome: 'COMMIT',
@@ -779,4 +1086,97 @@ export async function handleWiseBeeAssistantRequest(
       'Cache-Control': 'no-store',
     },
   });
+}
+
+export interface WiseBeeEdgeRuntimeDependencies {
+  allowedOrigins: readonly string[];
+  authClient: CallerAuthVerificationClient;
+  profileDirectory: ServerProfileDirectory;
+  rpcClient: WiseBeeRpcClient;
+  aiProvider: WiseBeeAiProvider;
+  envWiseBeeEnabled: boolean;
+  envPilotGateEnabled: boolean;
+  providerMode: string;
+  hasGeminiApiKey: boolean;
+  createQuotaStore?: (runtimeConfig: WiseBeeAssistantConfig) => WiseBeeQuotaStore;
+  nowMs?: () => number;
+  telemetryLogger?: (entry: OperationalTelemetryLogEntry) => void;
+}
+
+/**
+ * Production Edge Runtime pipeline used by `index.ts` and directly testable in offline Node tests.
+ *
+ * Enforces strict Zero-Service-Role-Before-Auth ordering:
+ * 1. Strict Allowlist CORS + HTTP Method (`OPTIONS` -> 204, bad Origin -> 403, non-POST -> 405)
+ * 2. Strict Bearer / JWT structure + non-anon / non-publishable pre-auth check (401)
+ * 3. Hard 16 KB raw HTTP body streaming cap + `Content-Type: application/json` (413 / 400)
+ * 4. Supabase Auth `getUser(jwt)` via ANON key (ES256 & HS256 supported) (401)
+ * 5. ONLY AFTER auth succeeds: `rpc_wise_bee_get_runtime_config()` via `service_role`,
+ *    Dual Fail-Closed Gate (`503 FEATURE_DISABLED`), `public.profiles` RBAC & anti-spoofing.
+ */
+export function createWiseBeeEdgeRuntimeHandler(
+  deps: WiseBeeEdgeRuntimeDependencies
+): (req: Request) => Promise<Response> {
+  return async (req: Request): Promise<Response> => {
+    return handleWiseBeeAssistantRequest(req, {
+      authClient: deps.authClient,
+      profileDirectory: deps.profileDirectory,
+      aiProvider: deps.aiProvider,
+      allowedOrigins: deps.allowedOrigins,
+      requireOriginHeader: true,
+      requireStrictJwtStructure: true,
+      maxRawBodyBytes: MAX_RAW_REQUEST_BODY_BYTES,
+      nowMs: deps.nowMs,
+      telemetryLogger: deps.telemetryLogger,
+      loadQuotaStoreAfterAuth: async (): Promise<QuotaStoreLoaderResult> => {
+        if (deps.providerMode === 'gemini' && !deps.hasGeminiApiKey) {
+          return {
+            ok: false,
+            httpStatus: 503,
+            errorCode: 'FEATURE_DISABLED',
+            message: 'Thiếu khóa kết nối Gemini trên máy chủ Edge Function (Fail-Closed).',
+          };
+        }
+
+        let runtimeConfig: WiseBeeAssistantConfig;
+        try {
+          const cfgRes = await deps.rpcClient.rpc('rpc_wise_bee_get_runtime_config', {});
+          if (
+            cfgRes.error ||
+            !cfgRes.data ||
+            typeof cfgRes.data !== 'object' ||
+            Array.isArray(cfgRes.data)
+          ) {
+            return {
+              ok: false,
+              httpStatus: 503,
+              errorCode: 'FEATURE_DISABLED',
+              message:
+                'Không thể xác minh cấu hình vận hành Ong Thông Thái từ cơ sở dữ liệu (Fail-Closed).',
+            };
+          }
+          runtimeConfig = buildRuntimeConfigFromDbRow(
+            cfgRes.data as Record<string, unknown>,
+            deps.envWiseBeeEnabled,
+            deps.envPilotGateEnabled,
+            deps.nowMs ? deps.nowMs() : Date.now()
+          );
+        } catch (_cfgErr) {
+          return {
+            ok: false,
+            httpStatus: 503,
+            errorCode: 'FEATURE_DISABLED',
+            message: 'Lỗi kết nối khi nạp cấu hình vận hành Ong Thông Thái (Fail-Closed).',
+          };
+        }
+
+        return {
+          ok: true,
+          quotaStore: deps.createQuotaStore
+            ? deps.createQuotaStore(runtimeConfig)
+            : new PostgresRpcWiseBeeQuotaStore(deps.rpcClient, runtimeConfig),
+        };
+      },
+    });
+  };
 }

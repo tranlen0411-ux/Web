@@ -62,6 +62,9 @@ jobs:
       - name: Deno type-check Wise Bee Edge Function
         run: deno check supabase/functions/wise-bee-assistant/index.ts
 
+      - name: Run Wise Bee pre-deploy auth & raw body hardening suite
+        run: node --test tests/wise_bee_pre_deploy_auth_body_hardening.test.mjs
+
       - name: Run Wise Bee Phase 1 unit, PGlite & preflight SQL suite
         run: node --test tests/wise_bee_phase1_gemini_and_ui.test.mjs
 

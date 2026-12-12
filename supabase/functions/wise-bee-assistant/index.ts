@@ -10,20 +10,16 @@ import type {
   ProfileRow,
   ServerProfileDirectory,
 } from './auth.ts';
-import { buildRuntimeConfigFromDbRow } from './contracts.ts';
-import type { WiseBeeAssistantConfig } from './contracts.ts';
 import { GeminiApiWiseBeeProvider } from './geminiProvider.ts';
 import {
+  createWiseBeeEdgeRuntimeHandler,
   evaluateCorsPolicy,
-  handleWiseBeeAssistantRequest,
   parseAllowedOrigins,
 } from './handler.ts';
 import type { OperationalTelemetryLogEntry } from './handler.ts';
 import { DeterministicMockWiseBeeProvider } from './mockProvider.ts';
 import type { WiseBeeAiProvider } from './mockProvider.ts';
-import {
-  PostgresRpcWiseBeeQuotaStore,
-} from './stateMachine.ts';
+import { PostgresRpcWiseBeeQuotaStore } from './stateMachine.ts';
 import type { WiseBeeRpcClient, WiseBeeRpcName } from './stateMachine.ts';
 
 function readEnvFlag(name: string, defaultValue = false): boolean {
@@ -77,7 +73,7 @@ function jsonFailClosedResponse(
 }
 
 serve(async (req: Request): Promise<Response> => {
-  // Strict Allowlist CORS (Fail-Closed: requires WISE_BEE_ALLOWED_ORIGINS or ALLOWED_ORIGINS)
+  // Gate 1 (Pre-Client): Strict Allowlist CORS & HTTP Method (Zero DB, Zero Auth, Zero Body)
   const rawAllowedOrigins =
     readEnvString('WISE_BEE_ALLOWED_ORIGINS') || readEnvString('ALLOWED_ORIGINS');
   const allowedOrigins = parseAllowedOrigins(rawAllowedOrigins);
@@ -99,6 +95,15 @@ serve(async (req: Request): Promise<Response> => {
     return new Response(null, { status: 204, headers: corsDecision.headers });
   }
 
+  if (req.method !== 'POST') {
+    return jsonFailClosedResponse(
+      405,
+      'METHOD_NOT_ALLOWED',
+      'Chỉ chấp nhận phương thức POST.',
+      corsDecision.headers
+    );
+  }
+
   const supabaseUrl = readEnvString('SUPABASE_URL');
   const supabaseAnonKey = readEnvString('SUPABASE_ANON_KEY');
   const supabaseServiceKey = readEnvString('SUPABASE_SERVICE_ROLE_KEY');
@@ -117,25 +122,22 @@ serve(async (req: Request): Promise<Response> => {
   const providerMode = (readEnvString('WISE_BEE_PROVIDER_MODE') || 'mock').toLowerCase();
   const geminiApiKey = readEnvString('GEMINI_API_KEY');
 
-  // Fail-Closed immediately if live Gemini mode is requested without a server-side API key
-  if (providerMode === 'gemini' && !geminiApiKey) {
-    return jsonFailClosedResponse(
-      503,
-      'FEATURE_DISABLED',
-      'Thiếu khóa kết nối Gemini trên máy chủ Edge Function (Fail-Closed).',
-      corsDecision.headers
-    );
-  }
-
-  // Client 1: Verify Caller JWT using Anon Key (Never uses service_role to verify user token)
+  // Client 1: Verify Caller JWT using ANON key + explicit `getUser(jwt)` (ES256 & HS256).
+  // NEVER uses `service_role` to verify user JWTs.
   const authClient: CallerAuthVerificationClient = {
     auth: {
       async getUser(jwt?: string) {
+        if (!jwt) {
+          return { data: { user: null }, error: new Error('MISSING_JWT') };
+        }
         const callerClient = createClient(supabaseUrl, supabaseAnonKey, {
-          global: { headers: jwt ? { Authorization: `Bearer ${jwt}` } : {} },
-          auth: { persistSession: false },
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+          },
         });
-        const { data, error } = await callerClient.auth.getUser();
+        const { data, error } = await callerClient.auth.getUser(jwt);
         return {
           data: data ? { user: data.user } : null,
           error,
@@ -144,9 +146,15 @@ serve(async (req: Request): Promise<Response> => {
     },
   };
 
-  // Client 2: Server-side isolated Service Role client for reading `public.profiles` and invoking Wise Bee RPCs
+  // Client 2: Server-side isolated Service Role client.
+  // INVARIANT: Invoked ONLY AFTER Gate 1 (CORS/POST) -> Gate 2 (Bearer pre-auth)
+  // -> Gate 3 (<= 16 KB body & JSON) -> Gate 4 (`authClient.auth.getUser(jwt)`) all PASS.
   const adminClient = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
   });
 
   const rpcClient: WiseBeeRpcClient = {
@@ -156,38 +164,6 @@ serve(async (req: Request): Promise<Response> => {
     },
   };
 
-  // Load authoritative DB configuration before request evaluation (Fail-Closed on missing/error RPC)
-  let runtimeConfig: WiseBeeAssistantConfig;
-  try {
-    const cfgRes = await rpcClient.rpc('rpc_wise_bee_get_runtime_config', {});
-    if (
-      cfgRes.error ||
-      !cfgRes.data ||
-      typeof cfgRes.data !== 'object' ||
-      Array.isArray(cfgRes.data)
-    ) {
-      return jsonFailClosedResponse(
-        503,
-        'FEATURE_DISABLED',
-        'Không thể xác minh cấu hình vận hành Ong Thông Thái từ cơ sở dữ liệu (Fail-Closed).',
-        corsDecision.headers
-      );
-    }
-    runtimeConfig = buildRuntimeConfigFromDbRow(
-      cfgRes.data as Record<string, unknown>,
-      envWiseBeeEnabled,
-      envPilotGateEnabled
-    );
-  } catch (_cfgErr) {
-    return jsonFailClosedResponse(
-      503,
-      'FEATURE_DISABLED',
-      'Lỗi kết nối khi nạp cấu hình vận hành Ong Thông Thái (Fail-Closed).',
-      corsDecision.headers
-    );
-  }
-
-  const quotaStore = new PostgresRpcWiseBeeQuotaStore(rpcClient, runtimeConfig);
   const aiProvider: WiseBeeAiProvider =
     providerMode === 'gemini'
       ? new GeminiApiWiseBeeProvider({ apiKey: geminiApiKey })
@@ -207,18 +183,24 @@ serve(async (req: Request): Promise<Response> => {
     },
   };
 
-  // Emit ONLY operational telemetry metadata (zero prompt/reply content)
+  // Emit ONLY operational telemetry metadata (zero prompt/reply/body/JWT/secret content)
   const telemetryLogger = (entry: OperationalTelemetryLogEntry) => {
     console.info(JSON.stringify(entry));
   };
 
-  return handleWiseBeeAssistantRequest(req, {
+  const runtimeHandler = createWiseBeeEdgeRuntimeHandler({
+    allowedOrigins,
     authClient,
     profileDirectory,
-    quotaStore,
+    rpcClient,
     aiProvider,
-    allowedOrigins,
-    requireOriginHeader: true,
+    envWiseBeeEnabled,
+    envPilotGateEnabled,
+    providerMode,
+    hasGeminiApiKey: Boolean(geminiApiKey),
+    createQuotaStore: (runtimeConfig) => new PostgresRpcWiseBeeQuotaStore(rpcClient, runtimeConfig),
     telemetryLogger,
   });
+
+  return runtimeHandler(req);
 });
