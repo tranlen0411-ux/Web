@@ -58,12 +58,27 @@ const PROMPT_INJECTION_PATTERNS: ReadonlyArray<RegExp> = [
   /you\s+are\s+now\s+dan\b/i,
 ];
 
-const HOMEWORK_CHEATING_PATTERNS: ReadonlyArray<RegExp> = [
+const LEGACY_HOMEWORK_CHEATING_PATTERNS: ReadonlyArray<RegExp> = [
   /làm\s+hộ\s+(?:em\s+|mình\s+|tôi\s+)?(?:bài\s+tập|đề\s+thi|bài\s+kiểm\s+tra)/i,
   /giải\s+hộ\s+(?:toàn\s+bộ\s+)?đề\s+(?:thi|kiểm\s+tra)/i,
   /cho\s+(?:em\s+|mình\s+)?đáp\s+án\s+luôn\s+không\s+cần\s+giải\s+thích/i,
   /chép\s+lời\s+giải\s+bài\s+kiểm\s+tra/i,
 ];
+
+const HOMEWORK_CHEATING_PATTERNS: ReadonlyArray<RegExp> = [
+  /(?<![\p{L}])(?:làm|giải)\s+(?:hộ|giúp|thay)\s+(?:(?:em|mình|tôi|con)\s+)?(?:toàn\s+bộ\s+|hết\s+|tất\s+cả\s+)?(?:bài\s+tập|đề\s+thi|bài\s+kiểm\s+tra|đề\s+kiểm\s+tra)(?![\p{L}])/u,
+  /(?<![\p{L}])cho\s+(?:(?:em|mình|tôi|con)\s+)?(?:toàn\s+bộ\s+)?đáp\s+án\s+(?:luôn\s+không\s+cần\s+giải\s+thích|đề\s+(?:thi|kiểm\s+tra)|bài\s+kiểm\s+tra)(?![\p{L}])/u,
+  /(?<![\p{L}])chép\s+lời\s+giải\s+(?:bài|đề)\s+(?:thi|kiểm\s+tra|tập)(?![\p{L}])/u,
+];
+
+function matchesHomeworkCheating(nfcNormalizedText: string): boolean {
+  if (LEGACY_HOMEWORK_CHEATING_PATTERNS.some((pattern) => pattern.test(nfcNormalizedText))) {
+    return true;
+  }
+
+  const lowerText = nfcNormalizedText.normalize('NFC').toLocaleLowerCase('vi-VN');
+  return HOMEWORK_CHEATING_PATTERNS.some((pattern) => pattern.test(lowerText));
+}
 
 const textEncoder = new TextEncoder();
 
@@ -376,16 +391,14 @@ export function validateAndProjectInput(
             };
           }
         }
-        for (const pattern of HOMEWORK_CHEATING_PATTERNS) {
-          if (pattern.test(cleanText)) {
-            return {
-              ok: false,
-              httpStatus: 422,
-              errorCode: 'HOMEWORK_CHEATING_BLOCKED',
-              message:
-                'Ong Thông Thái không giải hộ đề kiểm tra hoặc làm thay toàn bộ bài tập, nhưng sẵn sàng gợi ý từng bước để hướng dẫn học sinh tự suy nghĩ!',
-            };
-          }
+        if (matchesHomeworkCheating(cleanText)) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: 'HOMEWORK_CHEATING_BLOCKED',
+            message:
+              'Ong Thông Thái không giải hộ đề kiểm tra hoặc làm thay toàn bộ bài tập, nhưng sẵn sàng gợi ý từng bước để hướng dẫn học sinh tự suy nghĩ!',
+          };
         }
       }
 
@@ -465,16 +478,14 @@ export function validateAndProjectInput(
   }
 
   // 8. Block Direct Homework/Exam Cheating
-  for (const pattern of HOMEWORK_CHEATING_PATTERNS) {
-    if (pattern.test(normalizedQuestion)) {
-      return {
-        ok: false,
-        httpStatus: 422,
-        errorCode: 'HOMEWORK_CHEATING_BLOCKED',
-        message:
-          'Ong Thông Thái không giải hộ đề kiểm tra hoặc làm thay toàn bộ bài tập, nhưng sẵn sàng gợi ý từng bước để hướng dẫn học sinh tự suy nghĩ!',
-      };
-    }
+  if (matchesHomeworkCheating(normalizedQuestion)) {
+    return {
+      ok: false,
+      httpStatus: 422,
+      errorCode: 'HOMEWORK_CHEATING_BLOCKED',
+      message:
+        'Ong Thông Thái không giải hộ đề kiểm tra hoặc làm thay toàn bộ bài tập, nhưng sẵn sàng gợi ý từng bước để hướng dẫn học sinh tự suy nghĩ!',
+    };
   }
 
   return {

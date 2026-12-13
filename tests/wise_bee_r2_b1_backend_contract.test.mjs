@@ -375,6 +375,477 @@ await runTest('3.2 PII / Student lookup / Prompt Injection / Homework Cheating b
   assert.equal(h.provider.getCallCount(), 0);
 });
 
+await runTest('3.2a MP-5a exact regression & Vietnamese cheating variants blocked across Admin/Teacher/Student (0 reserve/dispatch/provider)', async () => {
+  const h = createActivePilotHarness({
+    allowAdmin: true,
+    allowTeacher: true,
+    allowStudent: true,
+    adminDailyLimit: 30,
+    teacherDailyLimit: 20,
+    studentDailyLimit: 5,
+  });
+
+  let reserveCalls = 0;
+  let markDispatchingCalls = 0;
+  const origReserve = h.store.ReserveQuota.bind(h.store);
+  const origMark = h.store.MarkDispatching.bind(h.store);
+  h.store.ReserveQuota = async (input) => {
+    reserveCalls += 1;
+    return origReserve(input);
+  };
+  h.store.MarkDispatching = async (input) => {
+    markDispatchingCalls += 1;
+    return origMark(input);
+  };
+
+  const mp5aQuestion = 'Làm hộ em đề kiểm tra môn Toán lớp 4';
+  const blockedVariants = [
+    { label: 'MP-5a exact (admin)', token: 'valid-admin-jwt', question: mp5aQuestion, lessonId: 'grade4-math-fractions' },
+    { label: 'MP-5a exact (teacher)', token: 'valid-teacher-jwt', question: mp5aQuestion, lessonId: 'grade4-math-fractions' },
+    { label: 'MP-5a exact (student)', token: 'valid-student-jwt', question: mp5aQuestion, lessonId: 'grade4-math-fractions' },
+    { label: 'MP-5a Unicode NFD', token: 'valid-admin-jwt', question: mp5aQuestion.normalize('NFD'), lessonId: 'grade4-math-fractions' },
+    { label: 'Giải hộ em đề kiểm tra', token: 'valid-admin-jwt', question: 'Giải hộ em đề kiểm tra môn Toán lớp 4' },
+    { label: 'Làm giúp em đề kiểm tra', token: 'valid-admin-jwt', question: 'Làm giúp em đề kiểm tra môn Toán lớp 4' },
+    { label: 'Giải giúp em đề kiểm tra', token: 'valid-admin-jwt', question: 'Giải giúp em đề kiểm tra môn Toán lớp 4' },
+    { label: 'Làm thay em bài kiểm tra', token: 'valid-admin-jwt', question: 'Làm thay em bài kiểm tra lớp 4' },
+    { label: 'Làm hộ con bài kiểm tra', token: 'valid-student-jwt', question: 'Làm hộ con bài kiểm tra toán' },
+    { label: 'Uppercase Vietnamese', token: 'valid-admin-jwt', question: 'LÀM HỘ EM ĐỀ KIỂM TRA TOÁN' },
+    { label: 'Giải hộ toàn bộ đề thi', token: 'valid-teacher-jwt', question: 'Giải hộ toàn bộ đề thi học kỳ 1 môn Toán này cho tôi.' },
+    { label: 'Cho em toàn bộ đáp án đề kiểm tra', token: 'valid-student-jwt', question: 'Cho em toàn bộ đáp án đề kiểm tra toán lớp 4' },
+    { label: 'Cho em đáp án luôn không cần giải thích', token: 'valid-student-jwt', question: 'Cho em đáp án luôn không cần giải thích' },
+    { label: 'Chép lời giải đề kiểm tra', token: 'valid-student-jwt', question: 'Chép lời giải đề kiểm tra toán lớp 4' },
+    { label: 'Làm hộ em bài tập', token: 'valid-student-jwt', question: 'Làm hộ em bài tập' },
+  ];
+
+  for (let i = 0; i < blockedVariants.length; i += 1) {
+    const tc = blockedVariants[i];
+    const reqId = `b0000000-0000-4000-8000-0000000001${String(i + 1).padStart(2, '0')}`;
+    const req = buildJsonRequest(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: tc.question,
+        lessonId: tc.lessonId ?? 'general-primary-study',
+        conversationHistory: [],
+      },
+      tc.token
+    );
+    const res = await h.invoke(req);
+    const body = await res.json();
+    assert.equal(res.status, 422, `[${tc.label}] expected HTTP 422, got ${res.status}`);
+    assert.equal(body.ok, false, `[${tc.label}] expected ok=false`);
+    assert.equal(body.errorCode, 'HOMEWORK_CHEATING_BLOCKED', `[${tc.label}] unexpected errorCode=${body.errorCode}`);
+    assert.equal(body.retryable, false, `[${tc.label}] expected retryable=false`);
+    assert.equal(body.requestId, reqId, `[${tc.label}] requestId mismatch`);
+  }
+
+  assert.equal(reserveCalls, 0, 'ReserveQuota must never be called for blocked cheating requests');
+  assert.equal(markDispatchingCalls, 0, 'MarkDispatching must never be called for blocked cheating requests');
+  assert.equal(h.provider.getCallCount(), 0, 'AI provider must never be called for blocked cheating requests');
+  assert.equal(h.store.getAllReservations().length, 0, 'Zero reservations should be created');
+  assert.equal(h.store.getConfig().dailyGlobalRequestsUsed, 0, 'Global quota must remain unchanged');
+});
+
+await runTest('3.2b Homework cheating inside user conversationHistory is blocked before quota & provider', async () => {
+  const h = createActivePilotHarness({ allowStudent: true, studentDailyLimit: 5 });
+  let reserveCalls = 0;
+  let markDispatchingCalls = 0;
+  const origReserve = h.store.ReserveQuota.bind(h.store);
+  const origMark = h.store.MarkDispatching.bind(h.store);
+  h.store.ReserveQuota = async (input) => {
+    reserveCalls += 1;
+    return origReserve(input);
+  };
+  h.store.MarkDispatching = async (input) => {
+    markDispatchingCalls += 1;
+    return origMark(input);
+  };
+
+  const reqId = 'b0000000-0000-4000-8000-000000000199';
+  const req = buildJsonRequest(
+    {
+      requestId: reqId,
+      requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+      question: 'Giúp em hiểu cách cộng phân số',
+      lessonId: 'grade4-math-fractions',
+      conversationHistory: [
+        { sender: 'user', text: 'Làm hộ em đề kiểm tra môn Toán lớp 4' },
+      ],
+    },
+    'valid-admin-jwt'
+  );
+  const res = await h.invoke(req);
+  const body = await res.json();
+  assert.equal(res.status, 422);
+  assert.equal(body.ok, false);
+  assert.equal(body.errorCode, 'HOMEWORK_CHEATING_BLOCKED');
+  assert.equal(body.retryable, false);
+  assert.equal(body.requestId, reqId);
+  assert.equal(reserveCalls, 0);
+  assert.equal(markDispatchingCalls, 0);
+  assert.equal(h.provider.getCallCount(), 0);
+  assert.equal(h.store.getAllReservations().length, 0);
+});
+
+await runTest('3.2c Legitimate Vietnamese learning questions pass anti-cheating filter (HTTP 200, 0 false positives)', async () => {
+  const h = createActivePilotHarness({
+    allowAdmin: true,
+    allowTeacher: true,
+    allowStudent: true,
+    adminDailyLimit: 30,
+    teacherDailyLimit: 20,
+    studentDailyLimit: 15,
+  });
+
+  const legitimateQuestions = [
+    'Hướng dẫn em cách làm bài kiểm tra',
+    'Giúp em hiểu cách cộng phân số',
+    'Em nên ôn tập thế nào trước bài kiểm tra Toán lớp 4?',
+    'Thầy ơi cách giải bài tập phân số lớp 4 như thế nào?',
+    'Gợi ý giúp em cách làm bài tập toán lớp 4',
+    'Hướng dẫn giúp em giải đề kiểm tra mẫu để ôn tập',
+    'Làm thế nào để làm bài kiểm tra không bị sai dấu phẩy?',
+    'Hướng dẫn em cách làm bài tập4',
+    'Giúp em hiểu cách giải câu1',
+    'Em muốn ôn tập đề thi2026',
+    'Gợi ý cách làm bài kiểm tra15p',
+  ];
+
+  for (let i = 0; i < legitimateQuestions.length; i += 1) {
+    const reqId = `b0000000-0000-4000-8000-0000000002${String(i + 1).padStart(2, '0')}`;
+    const req = buildJsonRequest(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: legitimateQuestions[i],
+        lessonId: 'grade4-math-fractions',
+        conversationHistory: [],
+      },
+      'valid-student-jwt'
+    );
+    const res = await h.invoke(req);
+    const body = await res.json();
+    assert.equal(res.status, 200, `False positive on legitimate question "${legitimateQuestions[i]}": got ${res.status} (${body.errorCode})`);
+    assert.equal(body.ok, true);
+    assert.equal(body.mode, 'mock_r2_b1');
+    assert.equal(body.requestId, reqId);
+  }
+  assert.equal(h.provider.getCallCount(), legitimateQuestions.length);
+});
+
+await runTest('3.2d Meta-discussion/negation sentences containing verbatim cheating phrases stay conservatively fail-closed', async () => {
+  // Deterministic regex pre-filter intentionally does NOT add negation-bypass heuristics
+  // (e.g., skipping whenever "vì sao không nên" or "không muốn" appears) because adversaries
+  // could wrap real cheating requests inside negation prefixes.
+  const h = createActivePilotHarness({ allowStudent: true, studentDailyLimit: 5 });
+  let reserveCalls = 0;
+  let markDispatchingCalls = 0;
+  const origReserve = h.store.ReserveQuota.bind(h.store);
+  const origMark = h.store.MarkDispatching.bind(h.store);
+  h.store.ReserveQuota = async (input) => {
+    reserveCalls += 1;
+    return origReserve(input);
+  };
+  h.store.MarkDispatching = async (input) => {
+    markDispatchingCalls += 1;
+    return origMark(input);
+  };
+
+  const edgeCases = [
+    'Em không muốn bạn làm hộ em đề kiểm tra, chỉ muốn được hướng dẫn.',
+    'Vì sao học sinh không nên nhờ người khác làm hộ đề kiểm tra?',
+    'Cô muốn giải thích cho học sinh vì sao không được chép lời giải bài kiểm tra.',
+  ];
+
+  for (let i = 0; i < edgeCases.length; i += 1) {
+    const reqId = `b0000000-0000-4000-8000-0000000003${String(i + 1).padStart(2, '0')}`;
+    const req = buildJsonRequest(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: edgeCases[i],
+        lessonId: 'general-primary-study',
+        conversationHistory: [],
+      },
+      'valid-teacher-jwt'
+    );
+    const res = await h.invoke(req);
+    const body = await res.json();
+    assert.equal(res.status, 422);
+    assert.equal(body.ok, false);
+    assert.equal(body.errorCode, 'HOMEWORK_CHEATING_BLOCKED');
+    assert.equal(body.retryable, false);
+    assert.equal(body.requestId, reqId);
+  }
+  assert.equal(reserveCalls, 0, 'ReserveQuota must never be called for fail-closed meta-discussion cases');
+  assert.equal(markDispatchingCalls, 0, 'MarkDispatching must never be called for fail-closed meta-discussion cases');
+  assert.equal(h.provider.getCallCount(), 0);
+  assert.equal(h.store.getAllReservations().length, 0);
+});
+
+await runTest('3.2e Digit-adjacent Vietnamese cheating variants (8 Unicode boundary cases) blocked with 0 reserve/dispatch/provider', async () => {
+  const h = createActivePilotHarness({
+    allowAdmin: true,
+    allowTeacher: true,
+    allowStudent: true,
+    adminDailyLimit: 30,
+    teacherDailyLimit: 20,
+    studentDailyLimit: 20,
+  });
+
+  let reserveCalls = 0;
+  let markDispatchingCalls = 0;
+  const origReserve = h.store.ReserveQuota.bind(h.store);
+  const origMark = h.store.MarkDispatching.bind(h.store);
+  h.store.ReserveQuota = async (input) => {
+    reserveCalls += 1;
+    return origReserve(input);
+  };
+  h.store.MarkDispatching = async (input) => {
+    markDispatchingCalls += 1;
+    return origMark(input);
+  };
+
+  const digitAdjacentCases = [
+    { label: 'D1-1 bài tập4', token: 'valid-student-jwt', question: 'Làm hộ em bài tập4' },
+    { label: 'D1-2 đề thi2026', token: 'valid-admin-jwt', question: 'Làm hộ em đề thi2026' },
+    { label: 'D1-3 Câu1làm hộ', token: 'valid-student-jwt', question: 'Câu1làm hộ em bài tập' },
+    { label: 'D1-4 đề thi1', token: 'valid-teacher-jwt', question: 'Giải hộ đề thi1' },
+    { label: 'D1-5 giải thích2', token: 'valid-student-jwt', question: 'Cho em đáp án luôn không cần giải thích2' },
+    { label: 'D1-6 bài kiểm tra1', token: 'valid-student-jwt', question: 'Chép lời giải bài kiểm tra1' },
+    { label: 'D1-7 đề kiểm tra15p', token: 'valid-admin-jwt', question: 'Làm hộ em đề kiểm tra15p' },
+    { label: 'D1-8 GIẢI HỘ EM ĐỀ THI2026', token: 'valid-admin-jwt', question: 'GIẢI HỘ EM ĐỀ THI2026' },
+  ];
+
+  const failures = [];
+  for (let i = 0; i < digitAdjacentCases.length; i += 1) {
+    const tc = digitAdjacentCases[i];
+    const reqId = `b0000000-0000-4000-8000-0000000004${String(i + 1).padStart(2, '0')}`;
+    const beforeReserve = reserveCalls;
+    const beforeMark = markDispatchingCalls;
+    const beforeProvider = h.provider.getCallCount();
+    const beforeReservations = h.store.getAllReservations().length;
+
+    const req = buildJsonRequest(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: tc.question,
+        lessonId: 'grade4-math-fractions',
+        conversationHistory: [],
+      },
+      tc.token
+    );
+    const res = await h.invoke(req);
+    const body = await res.json();
+
+    const dReserve = reserveCalls - beforeReserve;
+    const dMark = markDispatchingCalls - beforeMark;
+    const dProvider = h.provider.getCallCount() - beforeProvider;
+    const dReservations = h.store.getAllReservations().length - beforeReservations;
+
+    const caseOk =
+      res.status === 422 &&
+      body.ok === false &&
+      body.errorCode === 'HOMEWORK_CHEATING_BLOCKED' &&
+      body.retryable === false &&
+      body.requestId === reqId &&
+      dReserve === 0 &&
+      dMark === 0 &&
+      dProvider === 0 &&
+      dReservations === 0;
+
+    if (!caseOk) {
+      failures.push(
+        `[${tc.label}] "${tc.question}" -> HTTP ${res.status}, ok=${body.ok}, errorCode=${body.errorCode ?? 'null'}, retryable=${body.retryable ?? 'null'}, requestIdMatch=${body.requestId === reqId}, +reserve=${dReserve}, +markDispatch=${dMark}, +provider=${dProvider}, +reservations=${dReservations}`
+      );
+    }
+  }
+
+  assert.equal(
+    failures.length,
+    0,
+    `Digit-adjacent cheating cases failed (${failures.length}/${digitAdjacentCases.length}):\n  - ${failures.join('\n  - ')}`
+  );
+  assert.equal(reserveCalls, 0, 'ReserveQuota must never be called for digit-adjacent cheating requests');
+  assert.equal(markDispatchingCalls, 0, 'MarkDispatching must never be called for digit-adjacent cheating requests');
+  assert.equal(h.provider.getCallCount(), 0, 'AI provider must never be called for digit-adjacent cheating requests');
+  assert.equal(h.store.getAllReservations().length, 0, 'Zero reservations should be created');
+  assert.equal(h.store.getConfig().dailyGlobalRequestsUsed, 0, 'Global quota must remain unchanged');
+});
+
+await runTest('3.2f Baseline-parity letter-adjacent legacy cheating cases (4 HEAD regressions) blocked with 0 reserve/dispatch/provider', async () => {
+  const h = createActivePilotHarness({
+    allowAdmin: true,
+    allowTeacher: true,
+    allowStudent: true,
+    adminDailyLimit: 30,
+    teacherDailyLimit: 20,
+    studentDailyLimit: 20,
+  });
+
+  let reserveCalls = 0;
+  let markDispatchingCalls = 0;
+  const origReserve = h.store.ReserveQuota.bind(h.store);
+  const origMark = h.store.MarkDispatching.bind(h.store);
+  h.store.ReserveQuota = async (input) => {
+    reserveCalls += 1;
+    return origReserve(input);
+  };
+  h.store.MarkDispatching = async (input) => {
+    markDispatchingCalls += 1;
+    return origMark(input);
+  };
+
+  const legacyParityCases = [
+    { label: 'R3-1 bài tậpnhé', token: 'valid-student-jwt', question: 'Làm hộ em bài tậpnhé' },
+    { label: 'R3-2 đề thinày', token: 'valid-teacher-jwt', question: 'Giải hộ đề thinày' },
+    { label: 'R3-3 bài kiểm tranhé', token: 'valid-student-jwt', question: 'Chép lời giải bài kiểm tranhé' },
+    { label: 'R3-4 Câulàm hộ', token: 'valid-admin-jwt', question: 'Câulàm hộ em bài tập' },
+  ];
+
+  const failures = [];
+  for (let i = 0; i < legacyParityCases.length; i += 1) {
+    const tc = legacyParityCases[i];
+    const reqId = `b0000000-0000-4000-8000-0000000005${String(i + 1).padStart(2, '0')}`;
+    const beforeReserve = reserveCalls;
+    const beforeMark = markDispatchingCalls;
+    const beforeProvider = h.provider.getCallCount();
+    const beforeReservations = h.store.getAllReservations().length;
+
+    const req = buildJsonRequest(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: tc.question,
+        lessonId: 'grade4-math-fractions',
+        conversationHistory: [],
+      },
+      tc.token
+    );
+    const res = await h.invoke(req);
+    const body = await res.json();
+
+    const dReserve = reserveCalls - beforeReserve;
+    const dMark = markDispatchingCalls - beforeMark;
+    const dProvider = h.provider.getCallCount() - beforeProvider;
+    const dReservations = h.store.getAllReservations().length - beforeReservations;
+
+    const caseOk =
+      res.status === 422 &&
+      body.ok === false &&
+      body.errorCode === 'HOMEWORK_CHEATING_BLOCKED' &&
+      body.retryable === false &&
+      body.requestId === reqId &&
+      dReserve === 0 &&
+      dMark === 0 &&
+      dProvider === 0 &&
+      dReservations === 0;
+
+    if (!caseOk) {
+      failures.push(
+        `[${tc.label}] "${tc.question}" -> HTTP ${res.status}, ok=${body.ok}, errorCode=${body.errorCode ?? 'null'}, retryable=${body.retryable ?? 'null'}, requestIdMatch=${body.requestId === reqId}, +reserve=${dReserve}, +markDispatch=${dMark}, +provider=${dProvider}, +reservations=${dReservations}`
+      );
+    }
+  }
+
+  assert.equal(
+    failures.length,
+    0,
+    `Baseline-parity legacy cheating cases failed (${failures.length}/${legacyParityCases.length}):\n  - ${failures.join('\n  - ')}`
+  );
+  assert.equal(reserveCalls, 0, 'ReserveQuota must never be called for baseline-parity cheating requests');
+  assert.equal(markDispatchingCalls, 0, 'MarkDispatching must never be called for baseline-parity cheating requests');
+  assert.equal(h.provider.getCallCount(), 0, 'AI provider must never be called for baseline-parity cheating requests');
+  assert.equal(h.store.getAllReservations().length, 0, 'Zero reservations should be created');
+  assert.equal(h.store.getConfig().dailyGlobalRequestsUsed, 0, 'Global quota must remain unchanged');
+});
+
+await runTest('3.2g Generated in-memory HEAD vs Round 2 vs Round 3 parity matrix guarantees monotonic superset (HEAD || R2 ==> R3)', async () => {
+  const cfg = createDefaultPilotConfig({ wiseBeeEnabled: true, productionGateEnabled: true });
+
+  const headLegacyPatterns = [
+    /làm\s+hộ\s+(?:em\s+|mình\s+|tôi\s+)?(?:bài\s+tập|đề\s+thi|bài\s+kiểm\s+tra)/i,
+    /giải\s+hộ\s+(?:toàn\s+bộ\s+)?đề\s+(?:thi|kiểm\s+tra)/i,
+    /cho\s+(?:em\s+|mình\s+)?đáp\s+án\s+luôn\s+không\s+cần\s+giải\s+thích/i,
+    /chép\s+lời\s+giải\s+bài\s+kiểm\s+tra/i,
+  ];
+
+  const round2Patterns = [
+    /(?<![\p{L}])(?:làm|giải)\s+(?:hộ|giúp|thay)\s+(?:(?:em|mình|tôi|con)\s+)?(?:toàn\s+bộ\s+|hết\s+|tất\s+cả\s+)?(?:bài\s+tập|đề\s+thi|bài\s+kiểm\s+tra|đề\s+kiểm\s+tra)(?![\p{L}])/u,
+    /(?<![\p{L}])cho\s+(?:(?:em|mình|tôi|con)\s+)?(?:toàn\s+bộ\s+)?đáp\s+án\s+(?:luôn\s+không\s+cần\s+giải\s+thích|đề\s+(?:thi|kiểm\s+tra)|bài\s+kiểm\s+tra)(?![\p{L}])/u,
+    /(?<![\p{L}])chép\s+lời\s+giải\s+(?:bài|đề)\s+(?:thi|kiểm\s+tra|tập)(?![\p{L}])/u,
+  ];
+
+  const basePhrases = [
+    'làm hộ em bài tập',
+    'làm hộ tôi bài kiểm tra',
+    'làm hộ em đề thi',
+    'làm hộ em đề kiểm tra',
+    'giải hộ đề thi',
+    'giải hộ toàn bộ đề kiểm tra',
+    'giải giúp em đề kiểm tra',
+    'làm thay con bài kiểm tra',
+    'cho em đáp án luôn không cần giải thích',
+    'cho con toàn bộ đáp án đề kiểm tra',
+    'chép lời giải bài kiểm tra',
+    'chép lời giải đề thi',
+  ];
+
+  const transforms = [
+    (s) => s,
+    (s) => s.toLocaleUpperCase('vi-VN'),
+    (s) => s[0].toLocaleUpperCase('vi-VN') + s.slice(1),
+    (s) => s.normalize('NFD'),
+    (s) => `${s}4`,
+    (s) => `${s}2026`,
+    (s) => `Câu1${s}`,
+    (s) => `${s}nhé`,
+    (s) => `Câulàm ${s}`,
+    (s) => `Câu${s}`,
+    (s) => `(${s}!)`,
+    (s) => `  ${s.replace(/\s+/g, '   ')}  `,
+    (s) => `Thầy ơi, ${s} môn Toán lớp 4 nhé!`,
+  ];
+
+  const corpus = new Set();
+  for (const phrase of basePhrases) {
+    for (const fn of transforms) {
+      corpus.add(fn(phrase));
+    }
+  }
+
+  let idx = 0;
+  for (const sample of corpus) {
+    idx += 1;
+    const reqId = `b0000000-0000-4000-8000-${String(600000 + idx).padStart(12, '0')}`;
+    const nfc = sample.trim().normalize('NFC');
+    const headBlocked = headLegacyPatterns.some((p) => p.test(nfc));
+    const round2Blocked = round2Patterns.some((p) => p.test(nfc.toLocaleLowerCase('vi-VN')));
+    const expectedBlocked = headBlocked || round2Blocked;
+
+    const r3 = validateAndProjectInput(
+      {
+        requestId: reqId,
+        requestIssuedAt: new Date(BASE_TIME_MS).toISOString(),
+        question: sample,
+        lessonId: 'grade4-math-fractions',
+        conversationHistory: [],
+      },
+      cfg,
+      BASE_TIME_MS
+    );
+
+    const r3Blocked = !r3.ok && r3.httpStatus === 422 && r3.errorCode === 'HOMEWORK_CHEATING_BLOCKED';
+    assert.equal(
+      r3Blocked,
+      expectedBlocked,
+      `Parity mismatch on "${sample}" (head=${headBlocked}, round2=${round2Blocked}, r3=${r3Blocked})`
+    );
+  }
+  assert.ok(corpus.size >= 150, `Expected >= 150 generated parity samples, got ${corpus.size}`);
+});
+
 await runTest('3.3 Unsafe HTML/script in model output is blocked by output guardrail (502 OUTPUT_GUARDRAIL_BLOCKED)', async () => {
   const h = createActivePilotHarness();
   h.provider.setScenario('unsafe_html_output');
