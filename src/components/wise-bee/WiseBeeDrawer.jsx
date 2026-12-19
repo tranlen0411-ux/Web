@@ -1,6 +1,6 @@
 // src/components/wise-bee/WiseBeeDrawer.jsx
-// Cửa sổ trò chuyện dạng Drawer (React Portal) dành cho Ong Thông Thái (R1 Mock Prototype)
-// Quy tắc Ephemeral Chat: Chỉ lưu trong RAM của phiên; đóng Drawer hoặc kết thúc phiên là xóa sạch.
+// Cửa sổ trò chuyện dạng Drawer (React Portal) dành cho Ong Thông Thái
+// Quy tắc Ephemeral Chat: Chỉ lưu trong RAM của phiên; đóng Drawer, nhấn "Mới" hoặc đổi tài khoản là xóa sạch.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -15,16 +15,15 @@ import {
   MAX_HISTORY_TURNS_TO_SEND,
   requestWiseBeeAssistantReply,
 } from '../../services/wiseBeeLiveClient.js';
+import { queryWiseBeeOfflineKnowledge } from '../../services/wiseBeeKnowledgeClient.js';
 import { WiseBeeSafetyBanner } from './WiseBeeSafetyBanner.jsx';
 import { WiseBeePromptChips } from './WiseBeePromptChips.jsx';
 import { WiseBeeMessageList } from './WiseBeeMessageList.jsx';
+import { WiseBeeMascot } from './WiseBeeMascot.jsx';
 
 export const FOCUSABLE_SELECTOR =
   'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
-/**
- * Lấy danh sách các phần tử tương tác có thể nhận focus bên trong Drawer (phục vụ Focus Trap)
- */
 export function getDrawerFocusableElements(container) {
   if (!container || typeof container.querySelectorAll !== 'function') {
     return [];
@@ -43,6 +42,8 @@ export const WiseBeeDrawer = ({
   role,
   activeUserId,
   isLiveMode = false,
+  isOfflineKnowledgeMode = false,
+  offlineQueryOverride = null, // Chỉ dùng trong Local Dev Visual Harness với fixture tổng hợp
   onClose,
   launcherButtonRef,
 }) => {
@@ -62,17 +63,17 @@ export const WiseBeeDrawer = ({
 
   const isValidRole = VALID_WISE_BEE_ROLES.includes(role);
   const roleConfig = getWiseBeeRoleConfig(role);
-  const maxLength = MAX_QUESTION_LENGTH_BY_ROLE[role] || 400;
+  const maxLength = isOfflineKnowledgeMode
+    ? role === 'student'
+      ? 300
+      : 600
+    : MAX_QUESTION_LENGTH_BY_ROLE[role] || 400;
 
-  // Số lượt người dùng đã hỏi trong phiên hiện tại
   const userTurnCount = messages.filter((m) => m.sender === 'user').length;
   const isSessionTurnLimitReached = userTurnCount >= MAX_TURNS_PER_SESSION;
 
-  /**
-   * Xóa toàn bộ dữ liệu hội thoại tạm thời trong RAM
-   */
   const clearEphemeralSession = useCallback(() => {
-    requestCounterRef.current += 1; // Hủy mọi phản hồi đang chờ
+    requestCounterRef.current += 1;
     setMessages([]);
     setInputText('');
     setIsLoading(false);
@@ -81,15 +82,11 @@ export const WiseBeeDrawer = ({
     setQuotaSnapshot(null);
   }, []);
 
-  /**
-   * Đóng Drawer và thực thi chính sách "đóng phiên là mất" (xóa toàn bộ RAM)
-   */
   const handleCloseAndWipe = useCallback(() => {
     clearEphemeralSession();
     if (typeof onClose === 'function') {
       onClose();
     }
-    // Trả lại focus về nút mở Ong Thông Thái sau khi React render lại nút mở trong DOM
     setTimeout(() => {
       if (
         launcherButtonRef?.current &&
@@ -101,7 +98,7 @@ export const WiseBeeDrawer = ({
     }, 0);
   }, [clearEphemeralSession, onClose, launcherButtonRef]);
 
-  // Cách ly tài khoản & vai trò: Khi đổi tài khoản, đăng xuất hoặc đóng Drawer -> xóa sạch RAM
+  // Cách ly tài khoản & vai trò: Đổi tài khoản, đăng xuất hoặc đóng Drawer -> xóa sạch RAM
   useEffect(() => {
     if (
       !isOpen ||
@@ -116,7 +113,7 @@ export const WiseBeeDrawer = ({
     currentRoleRef.current = role;
   }, [isOpen, activeUserId, role, isValidRole, clearEphemeralSession]);
 
-  // Quản lý phím ESC, Focus Trap (Tab / Shift+Tab) và focus ban đầu khi mở Drawer
+  // Quản lý phím ESC & Focus Trap
   useEffect(() => {
     if (!isOpen || !isValidRole) return undefined;
 
@@ -142,7 +139,6 @@ export const WiseBeeDrawer = ({
           event.preventDefault();
           return;
         }
-
         const firstEl = focusables[0];
         const lastEl = focusables[focusables.length - 1];
         const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
@@ -171,16 +167,13 @@ export const WiseBeeDrawer = ({
     };
   }, [isOpen, isValidRole, handleCloseAndWipe]);
 
-  /**
-   * Gửi câu hỏi vào Mock Provider cục bộ
-   */
   const submitQuestion = async (rawQuestionText) => {
     if (!isOpen || !isValidRole || !activeUserId || isLoading) return;
 
     if (isSessionTurnLimitReached) {
       setError({
         code: 'SESSION_LIMIT_REACHED',
-        message: `Phiên trò chuyện đã đạt tối đa ${MAX_TURNS_PER_SESSION} lượt hỏi. Vui lòng nhấn "Làm mới phiên" để bắt đầu phiên mới nhé!`,
+        message: `Cuộc trò chuyện này đã đủ ${MAX_TURNS_PER_SESSION} câu. Bấm "Mới" ở góc trên để tiếp tục hỏi nhé!`,
         retryable: false,
       });
       return;
@@ -190,7 +183,7 @@ export const WiseBeeDrawer = ({
     if (!cleanQuestion) {
       setError({
         code: 'EMPTY_INPUT',
-        message: 'Vui lòng nhập câu hỏi hoặc chọn một gợi ý mẫu bên trên.',
+        message: 'Em hãy nhập câu hỏi hoặc bấm chọn một gợi ý nhé!',
         retryable: false,
       });
       return;
@@ -204,19 +197,29 @@ export const WiseBeeDrawer = ({
     setLastFailedQuestion('');
     setIsLoading(true);
 
-    const recentHistory = messages.slice(-MAX_HISTORY_TURNS_TO_SEND).map((m) => ({
-      sender: m.sender,
-      text: m.text,
-    }));
+    let res;
+    if (isOfflineKnowledgeMode) {
+      if (typeof offlineQueryOverride === 'function' && import.meta.env?.DEV) {
+        res = await offlineQueryOverride({ question: cleanQuestion, role: expectedRole });
+      } else {
+        res = await queryWiseBeeOfflineKnowledge(
+          { question: cleanQuestion },
+          { featureEnabled: true }
+        );
+      }
+    } else {
+      const recentHistory = messages.slice(-MAX_HISTORY_TURNS_TO_SEND).map((m) => ({
+        sender: m.sender,
+        text: m.text,
+      }));
+      res = await requestWiseBeeAssistantReply({
+        useLiveMode: isLiveMode,
+        role: expectedRole,
+        question: cleanQuestion,
+        conversationHistory: recentHistory,
+      });
+    }
 
-    const res = await requestWiseBeeAssistantReply({
-      useLiveMode: isLiveMode,
-      role: expectedRole,
-      question: cleanQuestion,
-      conversationHistory: recentHistory,
-    });
-
-    // Chặn race condition nếu đã đóng Drawer hoặc chuyển tài khoản
     if (
       currentReqId !== requestCounterRef.current ||
       currentUserIdRef.current !== expectedUserId ||
@@ -234,7 +237,7 @@ export const WiseBeeDrawer = ({
       }
       setError({
         code: res.error?.code || 'WISE_BEE_ERROR',
-        message: res.error?.message || 'Không thể xử lý câu hỏi lúc này.',
+        message: res.error?.message || 'Ong Thông Thái tạm thời chưa trả lời được lúc này.',
         retryable: isRetryable,
       });
       return;
@@ -257,7 +260,19 @@ export const WiseBeeDrawer = ({
         id: `bee-${nowId}`,
         sender: 'assistant',
         text: res.data.reply,
-        mode: res.data.mode || (res.data.isMock ? 'mock_r2_b1' : 'gemini_live'),
+        studyHint: res.data.studyHint || null,
+        sourceCitation: res.data.sourceCitation || null,
+        matchedKnowledgeCode: res.data.matchedKnowledgeCode || null,
+        clarificationSuggestions: Array.isArray(res.data.clarificationSuggestions)
+          ? res.data.clarificationSuggestions
+          : [],
+        mode:
+          res.data.mode ||
+          (isOfflineKnowledgeMode
+            ? 'offline_knowledge_v1'
+            : res.data.isMock
+            ? 'mock_r2_b1'
+            : 'gemini_live'),
       },
     ]);
   };
@@ -289,43 +304,46 @@ export const WiseBeeDrawer = ({
       aria-modal="true"
       aria-labelledby="wise-bee-drawer-title"
     >
-      {/* Lớp nền mờ: nhấn ra ngoài để đóng và xóa hội thoại tạm */}
       <div
-        className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-slate-900/35 backdrop-blur-xs transition-opacity"
         onClick={handleCloseAndWipe}
         aria-hidden="true"
       />
 
-      {/* Ngăn kéo bên phải */}
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-0 sm:pl-10">
         <aside
           ref={drawerAsideRef}
-          className="w-screen sm:max-w-md bg-white shadow-2xl border-l-0 sm:border-l-4 border-amber-300 flex flex-col h-[100dvh]"
+          className="w-screen sm:max-w-md bg-[#FFFDF8] shadow-2xl border-l-0 sm:border-l border-amber-200 flex flex-col h-[100dvh]"
         >
-          {/* Header Ong Thông Thái: Tiêu đề "🐝 Ong Thông Thái" rõ ràng, vai trò ở dòng phụ */}
-          <header className="px-3.5 sm:px-4 py-3 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300 border-b-4 border-amber-500 flex items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <h2
-                id="wise-bee-drawer-title"
-                className="text-base sm:text-lg font-black text-amber-950 leading-tight"
-              >
-                {roleConfig.headerTitle || '🐝 Ong Thông Thái'}
-              </h2>
-              <p className="text-[11px] sm:text-xs font-extrabold text-amber-900 mt-0.5 leading-snug">
-                {roleConfig.roleSubtitle || roleConfig.badgeText}
-              </p>
+          {/* Header vàng mật ong dịu nhẹ với mascot Ong Thông Thái 3D */}
+          <header className="px-3.5 sm:px-4 py-2.5 bg-gradient-to-r from-[#FEF08A] via-[#FDE047] to-[#FEF9C3] border-b border-amber-300/80 flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 flex items-center gap-2.5">
+              <WiseBeeMascot size="md" animated={true} />
+              <div className="min-w-0">
+                <h2
+                  id="wise-bee-drawer-title"
+                  className="text-base font-black text-amber-950 leading-tight truncate"
+                >
+                  Ong Thông Thái
+                </h2>
+                <p className="text-[11px] font-bold text-amber-900/85 mt-0.5 leading-snug truncate">
+                  {isOfflineKnowledgeMode
+                    ? `${roleConfig.badgeText} • Kho tri thức nhà trường`
+                    : roleConfig.roleSubtitle || roleConfig.badgeText}
+                </p>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={clearEphemeralSession}
-                title="Kết thúc phiên hiện tại và xóa nội dung trò chuyện"
-                aria-label="Làm mới phiên trò chuyện"
-                className="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-white text-amber-950 font-black text-xs border-2 border-amber-600 flex items-center gap-1 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-900"
+                title="Bắt đầu cuộc trò chuyện mới và xóa nội dung hiện tại"
+                aria-label="Cuộc trò chuyện mới"
+                className="px-2.5 py-1.5 rounded-xl bg-white/90 hover:bg-white text-amber-950 font-bold text-xs border border-amber-300 flex items-center gap-1 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Làm mới</span>
+                <span>Mới</span>
               </button>
 
               <button
@@ -334,46 +352,47 @@ export const WiseBeeDrawer = ({
                 onClick={handleCloseAndWipe}
                 aria-label="Đóng Ong Thông Thái và xóa cuộc trò chuyện tạm thời"
                 title="Đóng cửa sổ (ESC)"
-                className="p-2 rounded-xl bg-white/90 hover:bg-white text-amber-950 border-2 border-amber-600 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-900"
+                className="p-1.5 rounded-xl bg-white/90 hover:bg-white text-amber-950 border border-amber-300 transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </header>
 
-          {/* Thanh cảnh báo an toàn & trạng thái Live / Mock */}
           <WiseBeeSafetyBanner
             role={role}
             isLiveMode={isLiveMode}
+            isOfflineKnowledgeMode={isOfflineKnowledgeMode}
             quotaSnapshot={quotaSnapshot}
           />
 
-          {/* Các nút câu hỏi gợi ý theo vai trò */}
           <WiseBeePromptChips
             role={role}
+            isOfflineKnowledgeMode={isOfflineKnowledgeMode}
+            hasConversation={messages.length > 0}
             onSelectPrompt={handlePromptChipSelect}
             disabled={isLoading || isSessionTurnLimitReached}
           />
 
-          {/* Danh sách tin nhắn trong phiên */}
           <WiseBeeMessageList
             role={role}
             messages={messages}
             isLoading={isLoading}
             isLiveMode={isLiveMode}
+            isOfflineKnowledgeMode={isOfflineKnowledgeMode}
             error={error}
             onRetryLastQuestion={handleRetryLast}
+            onSelectClarification={handlePromptChipSelect}
           />
 
-          {/* Khu vực nhập câu hỏi cuối Drawer */}
-          <footer className="p-3 bg-white border-t-2 border-amber-200">
+          <footer className="p-3 bg-white border-t border-amber-200/80">
             <form onSubmit={handleFormSubmit} className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 px-1">
-                <span>
-                  Lượt: {userTurnCount}/{MAX_TURNS_PER_SESSION} • 🔒 Tự xóa khi đóng phiên
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 px-1 gap-2">
+                <span title="Giới hạn số câu hỏi trong một cuộc trò chuyện hiện tại">
+                  Phiên này: <strong className="text-amber-900">{userTurnCount}/{MAX_TURNS_PER_SESSION} câu</strong> • Tự xóa khi đóng khung
                 </span>
-                <span>
-                  {inputText.length}/{maxLength} ký tự
+                <span className="shrink-0">
+                  {inputText.length}/{maxLength}
                 </span>
               </div>
 
@@ -391,8 +410,8 @@ export const WiseBeeDrawer = ({
                   disabled={isLoading || isSessionTurnLimitReached}
                   placeholder={
                     isSessionTurnLimitReached
-                      ? 'Đã hết lượt hỏi trong phiên. Nhấn "Làm mới" để tiếp tục.'
-                      : 'Nhập câu hỏi hoặc bấm chọn gợi ý phía trên...'
+                      ? 'Phiên này đã đủ lượt. Nhấn "Mới" để bắt đầu cuộc trò chuyện mới.'
+                      : 'Nhập câu hỏi Toán, Tiếng Việt hoặc cách dùng Học Vui...'
                   }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
@@ -400,14 +419,14 @@ export const WiseBeeDrawer = ({
                       submitQuestion(inputText);
                     }
                   }}
-                  className="flex-1 resize-none rounded-2xl border-2 border-amber-300 px-3 py-2 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-300 disabled:bg-slate-100 disabled:text-slate-500"
+                  className="flex-1 resize-none rounded-2xl border border-amber-300 bg-[#FFFDF9] px-3 py-2 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-yellow-300/70 disabled:bg-slate-100 disabled:text-slate-500"
                 />
 
                 <button
                   type="submit"
                   disabled={isLoading || isSessionTurnLimitReached || !inputText.trim()}
                   aria-label="Gửi câu hỏi cho Ong Thông Thái"
-                  className="px-4 py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-amber-950 font-black text-xs border-2 border-amber-700 shadow-xs flex items-center gap-1.5 transition-all active:scale-95 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  className="px-4 py-3 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-amber-950 font-extrabold text-xs border border-amber-400 shadow-xs flex items-center gap-1.5 transition-all active:scale-95 focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
                   <Send className="w-4 h-4" aria-hidden="true" />
                   <span>Gửi</span>

@@ -8,8 +8,16 @@ on:
     paths:
       - 'supabase/migrations/20261106000001_wise_bee_v1_r2_quota_and_security.sql'
       - 'supabase/migrations/20261206143000_wise_bee_v1_student_and_quota_update.sql'
+      - 'supabase/migrations/20261219140000_wise_bee_offline_knowledge_v1.sql'
+      - 'supabase/seeds/wise_bee_knowledge_v1_draft_seed_50.sql'
       - 'supabase/functions/wise-bee-assistant/**'
+      - 'supabase/functions/wise-bee-knowledge/**'
       - 'supabase/tests/wise-bee/**'
+      - 'public/images/wise-bee-mascot.png'
+      - 'src/App.jsx'
+      - 'src/pages/AdminDashboard.jsx'
+      - 'src/pages/TeacherDashboard.jsx'
+      - 'src/pages/WiseBeeLocalTestPage.jsx'
       - 'src/services/wiseBee*.js'
       - 'src/components/wise-bee/**'
       - 'tests/wise_bee*'
@@ -18,8 +26,16 @@ on:
     paths:
       - 'supabase/migrations/20261106000001_wise_bee_v1_r2_quota_and_security.sql'
       - 'supabase/migrations/20261206143000_wise_bee_v1_student_and_quota_update.sql'
+      - 'supabase/migrations/20261219140000_wise_bee_offline_knowledge_v1.sql'
+      - 'supabase/seeds/wise_bee_knowledge_v1_draft_seed_50.sql'
       - 'supabase/functions/wise-bee-assistant/**'
+      - 'supabase/functions/wise-bee-knowledge/**'
       - 'supabase/tests/wise-bee/**'
+      - 'public/images/wise-bee-mascot.png'
+      - 'src/App.jsx'
+      - 'src/pages/AdminDashboard.jsx'
+      - 'src/pages/TeacherDashboard.jsx'
+      - 'src/pages/WiseBeeLocalTestPage.jsx'
       - 'src/services/wiseBee*.js'
       - 'src/components/wise-bee/**'
       - 'tests/wise_bee*'
@@ -62,8 +78,17 @@ jobs:
       - name: Deno type-check Wise Bee Edge Function
         run: deno check supabase/functions/wise-bee-assistant/index.ts
 
+      - name: Deno type-check Wise Bee Offline Knowledge Edge Function
+        run: deno check supabase/functions/wise-bee-knowledge/index.ts
+
       - name: Run Wise Bee pre-deploy auth & raw body hardening suite
         run: node --test tests/wise_bee_pre_deploy_auth_body_hardening.test.mjs
+
+      - name: Run Wise Bee Offline Engine V1 & 124-question benchmark suite
+        run: node --test tests/wise_bee_offline_engine_v1.test.mjs
+
+      - name: Run Wise Bee Phase 4 & 4B Offline Service & UI suite
+        run: node --test tests/wise_bee_phase4_service_and_ui.test.mjs
 
       - name: Run Wise Bee Phase 1 unit, PGlite & preflight SQL suite
         run: node --test tests/wise_bee_phase1_gemini_and_ui.test.mjs
@@ -107,6 +132,17 @@ jobs:
           CONFIRM_EPHEMERAL_POSTGRES_RUN: APPROVED_BY_USER
           WISE_BEE_CI_POSTGRES_URL: postgresql://wise_bee_ephemeral_admin:wise_bee_ci_ephemeral_password_only@127.0.0.1:55432/wise_bee_r2_concurrency_ephemeral_db
         run: node tests/wise_bee_r2_b3c_concurrency.test.mjs
+
+      - name: Run Wise Bee Offline Knowledge V1 DB & Server-Only RPC suite on isolated PostgreSQL 16 (dedicated DB)
+        env:
+          WISE_BEE_CI_POSTGRES_URL: postgresql://wise_bee_ephemeral_admin:wise_bee_ci_ephemeral_password_only@127.0.0.1:55432/wise_bee_offline_knowledge_ephemeral_db
+        run: |
+          docker exec -e PGPASSWORD=wise_bee_ci_ephemeral_password_only wise-bee-pg16-55432 \
+            psql -h 127.0.0.1 -p 55432 -U wise_bee_ephemeral_admin -d postgres \
+            -v ON_ERROR_STOP=1 \
+            -c "DROP DATABASE IF EXISTS wise_bee_offline_knowledge_ephemeral_db;" \
+            -c "CREATE DATABASE wise_bee_offline_knowledge_ephemeral_db OWNER wise_bee_ephemeral_admin ENCODING 'UTF8';"
+          node --test tests/wise_bee_offline_knowledge_db_v1.test.mjs
 
       - name: Teardown isolated PostgreSQL 16 container
         if: always()

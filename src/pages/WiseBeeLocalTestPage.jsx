@@ -3,7 +3,8 @@
 // Ràng buộc: Chỉ hoạt động trên Vite Development Server (localhost / 127.0.0.1), loại bỏ hoàn toàn khỏi Production build.
 // Tuyệt đối không kết nối Supabase, không gọi Gemini API, không dùng dữ liệu thật.
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   FlaskConical,
   GraduationCap,
@@ -22,6 +23,176 @@ import {
   WISE_BEE_MOCK_IDENTITY_LABEL,
 } from '../services/wiseBeeClient.js';
 import { WiseBeeLauncher } from '../components/wise-bee/WiseBeeLauncher.jsx';
+import { WiseBeeKnowledgeManager } from '../components/wise-bee/WiseBeeKnowledgeManager.jsx';
+
+// Dữ liệu tổng hợp cục bộ CHỈ dùng cho trang xem trước giao diện DEV localhost (không phải dữ liệu thật)
+const LOCAL_PREVIEW_ENTRIES_INITIAL = [
+  {
+    id: 'local-preview-01',
+    knowledgeCode: 'MATH-06',
+    subject: 'toan',
+    gradeLevel: 3,
+    topic: 'Chu vi hình chữ nhật',
+    scopeType: 'school',
+    classId: null,
+    canonicalQuestion: 'Chu vi hình chữ nhật tính thế nào?',
+    questionVariants: ['cv hcn', 'cách tính chu vi hình chữ nhật'],
+    keywords: ['chu vi hình chữ nhật', 'chiều dài', 'chiều rộng'],
+    answerMarkdown:
+      'Muốn tính **chu vi hình chữ nhật**, ta lấy **(chiều dài + chiều rộng) × 2** (cùng đơn vị đo).\nVí dụ: dài `8 cm`, rộng `4 cm` → `(8 + 4) × 2 = 24 cm`.',
+    studyHint: 'Luôn kiểm tra xem chiều dài và chiều rộng đã cùng đơn vị đo chưa nhé!',
+    sourceCitation: 'DRAFT_SEED • CT GDPT 2018 Toán 3 (Fixture kiểm thử cục bộ)',
+    status: 'draft',
+    version: 1,
+  },
+  {
+    id: 'local-preview-02',
+    knowledgeCode: 'MATH-07',
+    subject: 'toan',
+    gradeLevel: 3,
+    topic: 'Diện tích hình chữ nhật',
+    scopeType: 'school',
+    classId: null,
+    canonicalQuestion: 'Diện tích hình chữ nhật tính thế nào?',
+    questionVariants: ['dt hcn', 'cách tính diện tích hình chữ nhật'],
+    keywords: ['diện tích hình chữ nhật', 'chiều dài', 'chiều rộng'],
+    answerMarkdown:
+      'Muốn tính **diện tích hình chữ nhật**, ta lấy **chiều dài × chiều rộng** (cùng đơn vị đo).\nVí dụ: `8 × 4 = 32 cm²`.',
+    studyHint: 'Chu vi là cộng rồi nhân 2; diện tích là dài nhân rộng!',
+    sourceCitation: 'DRAFT_SEED • CT GDPT 2018 Toán 3 (Fixture kiểm thử cục bộ)',
+    status: 'draft',
+    version: 1,
+  },
+  {
+    id: 'local-preview-03',
+    knowledgeCode: 'VIET-14',
+    subject: 'tieng-viet',
+    gradeLevel: 5,
+    topic: 'Từ đồng nghĩa và từ trái nghĩa',
+    scopeType: 'school',
+    classId: null,
+    canonicalQuestion: 'Phân biệt từ đồng nghĩa và từ trái nghĩa?',
+    questionVariants: ['từ đồng nghĩa là gì', 'từ trái nghĩa là gì'],
+    keywords: ['từ đồng nghĩa', 'từ trái nghĩa'],
+    answerMarkdown:
+      '**Từ đồng nghĩa** là các từ có nghĩa giống nhau hoặc gần giống nhau (*chăm chỉ – siêng năng*). **Từ trái nghĩa** là các từ có nghĩa trái ngược nhau (*cao – thấp*).',
+    studyHint: 'Hãy đặt 1 cặp câu chứa từ đồng nghĩa và từ trái nghĩa nhé!',
+    sourceCitation: 'DRAFT_SEED • CT GDPT 2018 Tiếng Việt 5 (Fixture kiểm thử cục bộ)',
+    status: 'review',
+    version: 2,
+  },
+  {
+    id: 'local-preview-04',
+    knowledgeCode: 'GEN-09',
+    subject: 'ky-nang-hoc-tap',
+    gradeLevel: 0,
+    topic: 'An toàn thông tin cá nhân trực tuyến',
+    scopeType: 'school',
+    classId: null,
+    canonicalQuestion: 'Những thông tin nào không nên chia sẻ trên mạng?',
+    questionVariants: ['bảo mật thông tin cá nhân'],
+    keywords: ['thông tin cá nhân', 'không nên chia sẻ', 'an toàn mạng'],
+    answerMarkdown:
+      'Khi học trực tuyến, **tuyệt đối không nhập hoặc chia sẻ**: mật khẩu, mã PIN, số điện thoại, địa chỉ nhà, số CCCD hoặc ảnh riêng tư.',
+    studyHint: 'Nếu có ai hỏi mật khẩu hay thông tin riêng tư, hãy báo ngay cho Bố Mẹ hoặc Thầy Cô!',
+    sourceCitation: 'DRAFT_SEED • Chính sách an toàn trẻ em Học Vui (Fixture kiểm thử cục bộ)',
+    status: 'draft',
+    version: 1,
+  },
+  {
+    id: 'local-preview-05',
+    knowledgeCode: 'WEB-05',
+    subject: 'huong-dan-web',
+    gradeLevel: 0,
+    topic: 'Ẩn nút Ong Thông Thái và xóa hội thoại',
+    scopeType: 'school',
+    classId: null,
+    canonicalQuestion: 'Vì sao nút Ong Thông Thái bị ẩn khi làm bài thi?',
+    questionVariants: ['sao không thấy ong thông thái'],
+    keywords: ['ẩn nút', 'bài thi', 'xóa hội thoại'],
+    answerMarkdown:
+      'Để bảo đảm công bằng khi kiểm tra, nút **Ong Thông Thái tự động ẩn** trên trang Đăng nhập (`/auth`), Làm bài kiểm tra (`/exam`), Đấu trường (`/competition`) và khi chơi trò chơi (`/play/`).',
+    studyHint: 'Khi ôn bài bình thường, em có thể mở lại Ong Thông Thái bất cứ lúc nào!',
+    sourceCitation: 'DRAFT_SEED • Đối chiếu wiseBeeClient.js (Fixture kiểm thử cục bộ)',
+    status: 'draft',
+    version: 1,
+  },
+];
+
+async function runLocalOfflinePreviewQuery({ question }) {
+  const q = String(question || '').trim().toLowerCase();
+  if (q === '17 : 5' || q === '17:5') {
+    return {
+      ok: true,
+      data: {
+        reply: [
+          '### Phép chia có dư `17 : 5`',
+          '1. **Thương** là **3**, **số dư** là **2** (vì `2 < 5`).',
+          '2. **Kiểm tra ngược lại:** `3 × 5 + 2 = 17`.',
+          '3. Dạng phân số tối giản: **17/5** (dạng thập phân: **3,4**).',
+        ].join('\n'),
+        studyHint: 'Trong phép chia có dư, số dư luôn phải nhỏ hơn số chia nhé em!',
+        sourceCitation: 'Safe Math Engine V1 • Phép chia có dư Tiểu học (Fixture cục bộ)',
+        matchedKnowledgeCode: null,
+        clarificationSuggestions: [],
+        mode: 'offline_knowledge_v1',
+        quota: { dailyUsed: 1, dailyLimit: 30, dailyRemaining: 29 },
+      },
+    };
+  }
+  if (q === 'hình chữ nhật' || q === 'hinh chu nhat') {
+    return {
+      ok: true,
+      data: {
+        reply:
+          '🐝 Ong Thông Thái chưa chắc ý em đang muốn hỏi mục nào. Em hãy bấm chọn một trong các chủ đề gần nhất bên dưới nhé!',
+        studyHint: null,
+        sourceCitation: null,
+        matchedKnowledgeCode: null,
+        clarificationSuggestions: [
+          { knowledgeCode: 'MATH-06', topic: 'Chu vi hình chữ nhật', canonicalQuestion: 'Chu vi hình chữ nhật tính thế nào?' },
+          { knowledgeCode: 'MATH-07', topic: 'Diện tích hình chữ nhật', canonicalQuestion: 'Diện tích hình chữ nhật tính thế nào?' },
+        ],
+        mode: 'offline_knowledge_v1',
+        quota: { dailyUsed: 2, dailyLimit: 30, dailyRemaining: 28 },
+      },
+    };
+  }
+  const hit = LOCAL_PREVIEW_ENTRIES_INITIAL.find(
+    (e) =>
+      q.includes(e.topic.toLowerCase()) ||
+      q.includes(e.canonicalQuestion.toLowerCase()) ||
+      e.questionVariants.some((v) => q.includes(v.toLowerCase())) ||
+      e.keywords.some((k) => q.includes(k.toLowerCase()))
+  );
+  if (hit) {
+    return {
+      ok: true,
+      data: {
+        reply: hit.answerMarkdown,
+        studyHint: hit.studyHint,
+        sourceCitation: hit.sourceCitation,
+        matchedKnowledgeCode: hit.knowledgeCode,
+        clarificationSuggestions: [],
+        mode: 'offline_knowledge_v1',
+        quota: { dailyUsed: 1, dailyLimit: 30, dailyRemaining: 29 },
+      },
+    };
+  }
+  return {
+    ok: true,
+    data: {
+      reply:
+        '🐝 Hiện tại **Kho tri thức nhà trường (Offline)** chưa có câu trả lời cho câu hỏi này. Em hãy thử chọn một chủ đề Toán, Tiếng Việt, Kỹ năng học tập hoặc hỏi thêm Thầy Cô giáo nhé!',
+      studyHint: null,
+      sourceCitation: null,
+      matchedKnowledgeCode: null,
+      clarificationSuggestions: [],
+      mode: 'offline_knowledge_v1',
+      quota: { dailyUsed: 1, dailyLimit: 30, dailyRemaining: 29 },
+    },
+  };
+}
 
 export const MOCK_HARNESS_PROFILES = Object.freeze({
   student: Object.freeze({
@@ -78,9 +249,105 @@ export const MOCK_HARNESS_PROFILES = Object.freeze({
 });
 
 export const WiseBeeLocalTestPage = () => {
-  const [selectedMode, setSelectedMode] = useState('student');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialView = searchParams.get('view') || 'offline-chat';
+  const [activeView, setActiveView] = useState(initialView);
+  const [selectedMode, setSelectedMode] = useState(searchParams.get('role') || 'student');
   const [isMockNotificationOpen, setIsMockNotificationOpen] = useState(false);
   const [isMockExerciseModalOpen, setIsMockExerciseModalOpen] = useState(false);
+  const [previewEntries, setPreviewEntries] = useState(LOCAL_PREVIEW_ENTRIES_INITIAL);
+  const [previewRevisions, setPreviewRevisions] = useState(() =>
+    Object.fromEntries(
+      LOCAL_PREVIEW_ENTRIES_INITIAL.map((e) => [
+        e.id,
+        [
+          {
+            version: 1,
+            action: 'CREATE_DRAFT',
+            fromStatus: null,
+            toStatus: 'draft',
+            actorRole: 'system_seed',
+            reviewNote: 'Khởi tạo 50 mục DRAFT cục bộ (chưa duyệt)',
+          },
+        ],
+      ])
+    )
+  );
+
+  const fixtureManagerService = useMemo(
+    () => ({
+      async listManageable() {
+        return { ok: true, data: { entries: previewEntries } };
+      },
+      async upsertDraft(payload) {
+        if (payload.entryId) {
+          const cur = previewEntries.find((x) => x.id === payload.entryId);
+          if (!cur) return { ok: false, error: { code: 'ENTRY_NOT_FOUND', message: 'Không tìm thấy mục kiến thức.' } };
+          if (cur.version !== payload.expectedVersion) {
+            return {
+              ok: false,
+              error: {
+                code: 'VERSION_CONFLICT',
+                message: 'Xung đột phiên bản trong fixture cục bộ.',
+                currentVersion: cur.version,
+              },
+            };
+          }
+          const nextVer = cur.version + 1;
+          setPreviewEntries((prev) =>
+            prev.map((x) => (x.id === cur.id ? { ...x, ...payload, version: nextVer } : x))
+          );
+          setPreviewRevisions((prev) => ({
+            ...prev,
+            [cur.id]: [
+              ...(prev[cur.id] || []),
+              { version: nextVer, action: 'UPDATE_DRAFT', fromStatus: 'draft', toStatus: 'draft', actorRole: 'admin', reviewNote: 'Cập nhật bản nháp' },
+            ],
+          }));
+          return { ok: true, data: { entryId: cur.id, version: nextVer } };
+        }
+        const newId = `local-preview-${Date.now()}`;
+        const newEntry = {
+          ...payload,
+          id: newId,
+          status: 'draft',
+          version: 1,
+        };
+        setPreviewEntries((prev) => [newEntry, ...prev]);
+        setPreviewRevisions((prev) => ({
+          ...prev,
+          [newId]: [{ version: 1, action: 'CREATE_DRAFT', fromStatus: null, toStatus: 'draft', actorRole: 'admin', reviewNote: 'Tạo bản nháp mới' }],
+        }));
+        return { ok: true, data: { entryId: newId, version: 1 } };
+      },
+      async transitionStatus({ entryId, expectedVersion, targetStatus, reviewNote }) {
+        const cur = previewEntries.find((x) => x.id === entryId);
+        if (!cur) return { ok: false, error: { code: 'ENTRY_NOT_FOUND', message: 'Không tìm thấy mục.' } };
+        if (cur.version !== expectedVersion) {
+          return {
+            ok: false,
+            error: { code: 'VERSION_CONFLICT', message: 'Xung đột phiên bản.', currentVersion: cur.version },
+          };
+        }
+        const nextVer = cur.version + 1;
+        setPreviewEntries((prev) =>
+          prev.map((x) => (x.id === entryId ? { ...x, status: targetStatus, version: nextVer } : x))
+        );
+        setPreviewRevisions((prev) => ({
+          ...prev,
+          [entryId]: [
+            ...(prev[entryId] || []),
+            { version: nextVer, action: targetStatus.toUpperCase(), fromStatus: cur.status, toStatus: targetStatus, actorRole: 'admin', reviewNote },
+          ],
+        }));
+        return { ok: true, data: { entryId, version: nextVer, toStatus: targetStatus } };
+      },
+      async getRevisions(entryId) {
+        return { ok: true, data: { revisions: previewRevisions[entryId] || [] } };
+      },
+    }),
+    [previewEntries, previewRevisions]
+  );
 
   const isAllowed = isLocalDevHarnessAllowed(
     Boolean(import.meta.env?.DEV),
@@ -121,8 +388,47 @@ export const WiseBeeLocalTestPage = () => {
 
           <h1 className="text-2xl sm:text-3xl font-black text-amber-950 flex items-center gap-2.5">
             <span aria-hidden="true">🐝</span>
-            <span>Bàn Kiểm Thử Trực Quan Ong Thông Thái (R1 Mock Harness)</span>
+            <span>Bàn Kiểm Thử Trực Quan Ong Thông Thái (Localhost DEV Preview)</span>
           </h1>
+          <div className="flex flex-wrap gap-2 mt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('offline-chat');
+                setSearchParams({ view: 'offline-chat', role: selectedMode }, { replace: true });
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-black border-2 transition-all ${
+                activeView === 'offline-chat'
+                  ? 'bg-amber-400 text-amber-950 border-amber-700 shadow-xs'
+                  : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
+              }`}
+            >
+              🐝 Xem trước Giao diện Ong Thông Thái Offline
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('knowledge-manager');
+                setSearchParams({ view: 'knowledge-manager', role: 'admin' }, { replace: true });
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-black border-2 transition-all ${
+                activeView === 'knowledge-manager'
+                  ? 'bg-amber-400 text-amber-950 border-amber-700 shadow-xs'
+                  : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
+              }`}
+            >
+              📚 Xem trước Màn hình Quản lý Kho Tri Thức
+            </button>
+          </div>
+          {activeView === 'knowledge-manager' && (
+            <div className="mt-5">
+              <WiseBeeKnowledgeManager
+                role={selectedMode === 'teacher' ? 'teacher' : 'admin'}
+                classes={[{ id: 'preview-class-3a', name: 'Lớp 3A (Fixture)' }]}
+                fixtureServiceOverride={fixtureManagerService}
+              />
+            </div>
+          )}
           <p className="mt-2 text-sm font-semibold text-slate-600 leading-relaxed">
             Trang này chỉ tồn tại trên máy chủ phát triển cục bộ (<code>localhost</code>) để kiểm tra trực tiếp
             nút nổi 🐝 ở góc dưới bên phải, cửa sổ Drawer, câu hỏi mẫu theo 3 vai trò, phím <code>ESC</code>,
@@ -378,8 +684,14 @@ export const WiseBeeLocalTestPage = () => {
         </div>
       )}
 
-      {/* Mount trực tiếp đúng Component WiseBeeLauncher R1 với mockAuthOverride */}
-      <WiseBeeLauncher mockAuthOverride={mockAuthOverride} forceMockMode={true} />
+      {/* Mount trực tiếp Component WiseBeeLauncher với fixture tổng hợp cục bộ (CHỈ DEV localhost) */}
+      <WiseBeeLauncher
+        mockAuthOverride={mockAuthOverride}
+        forceMockMode={activeView === 'r1-mock'}
+        forceOfflineKnowledgeMode={activeView !== 'r1-mock'}
+        offlineQueryOverride={runLocalOfflinePreviewQuery}
+        initialOpen={searchParams.get('open') === 'true'}
+      />
     </div>
   );
 };

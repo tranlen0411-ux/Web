@@ -35,6 +35,7 @@ import { ExerciseListTab } from '../components/dashboard/exercises/ExerciseListT
 import { QuestionBankListTab } from '../components/dashboard/question-bank/QuestionBankListTab';
 import { ExamManagementTab } from '../components/dashboard/exams/ExamManagementTab';
 import { NotificationManagementTab } from '../components/dashboard/notifications/NotificationManagementTab';
+import { WiseBeeKnowledgeManager } from '../components/wise-bee/WiseBeeKnowledgeManager';
 
 export const TeacherDashboard = () => {
   const { profile, globalClassFilter } = useAuth();
@@ -49,6 +50,7 @@ export const TeacherDashboard = () => {
 
   const tabParam = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState(() => {
+    if (tabParam === 'wise-bee-knowledge') return 'wise-bee-knowledge';
     if (tabParam === 'notifications') return 'notifications';
     if (tabParam === 'exams') return 'exams';
     if (tabParam === 'question-bank') return 'question-bank';
@@ -61,7 +63,7 @@ export const TeacherDashboard = () => {
   // Tự động đồng bộ URL query parameter cho Giáo viên
   useEffect(() => {
     const tab = searchParams.get('tab');
-    if (tab === 'notifications' || tab === 'games' || tab === 'classes' || tab === 'question-bank' || tab === 'exams') {
+    if (tab === 'wise-bee-knowledge' || tab === 'notifications' || tab === 'games' || tab === 'classes' || tab === 'question-bank' || tab === 'exams') {
       setActiveTab(tab);
     } else if (tab === 'academic-assignments' || tab === 'exercises') {
       setActiveTab('academic-assignments');
@@ -336,7 +338,26 @@ export const TeacherDashboard = () => {
         >
           <Bell className="w-4 h-4" /> Thông Báo Lớp Học
         </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('wise-bee-knowledge');
+            triggerSound('click');
+            setSearchParams({ tab: 'wise-bee-knowledge' }, { replace: true });
+          }}
+          className={`flex-1 min-w-[140px] py-3 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center justify-center gap-2 ${
+            activeTab === 'wise-bee-knowledge'
+              ? 'bg-amber-400 text-amber-950 shadow-md border-b-4 border-amber-600'
+              : 'text-slate-600 hover:bg-amber-50'
+          }`}
+        >
+          <span aria-hidden="true">🐝</span> Kho Tri Thức Ong
+        </button>
       </div>
+
+      {activeTab === 'wise-bee-knowledge' && (
+        <WiseBeeKnowledgeManager role="teacher" classes={classes} />
+      )}
 
       {activeTab === 'notifications' && (
         <NotificationManagementTab role="teacher" classes={classes} />

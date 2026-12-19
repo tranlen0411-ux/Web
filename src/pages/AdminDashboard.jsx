@@ -41,6 +41,7 @@ import { ExerciseListTab } from '../components/dashboard/exercises/ExerciseListT
 import { QuestionBankListTab } from '../components/dashboard/question-bank/QuestionBankListTab';
 import { ExamManagementTab } from '../components/dashboard/exams/ExamManagementTab';
 import { AdminNotificationManagementTab } from '../components/dashboard/notifications/AdminNotificationManagementTab';
+import { WiseBeeKnowledgeManager } from '../components/wise-bee/WiseBeeKnowledgeManager';
 
 export const normalizeSearchText = (value) => {
   if (value === null || value === undefined) return '';
@@ -61,7 +62,9 @@ export const AdminDashboard = () => {
   // Xác định tab chủ đạo dựa vào URL param ?tab=notifications hoặc ?tab=games hoặc ?tab=users hoặc ?tab=exams hoặc ?tab=academic-assignments
   const tabParam = searchParams.get('tab');
   const [activeAdminTab, setActiveAdminTab] = useState(
-    tabParam === 'notifications'
+    tabParam === 'wise-bee-knowledge'
+      ? 'wise-bee-knowledge'
+      : tabParam === 'notifications'
       ? 'notifications'
       : tabParam === 'exams'
       ? 'exams'
@@ -76,7 +79,7 @@ export const AdminDashboard = () => {
 
   useEffect(() => {
     const tab = searchParams.get('tab');
-    if (tab === 'notifications' || tab === 'games' || tab === 'users' || tab === 'exercises' || tab === 'academic-assignments' || tab === 'question-bank' || tab === 'exams') {
+    if (tab === 'wise-bee-knowledge' || tab === 'notifications' || tab === 'games' || tab === 'users' || tab === 'exercises' || tab === 'academic-assignments' || tab === 'question-bank' || tab === 'exams') {
       setActiveAdminTab(tab === 'exercises' ? 'academic-assignments' : tab);
     }
   }, [searchParams]);
@@ -637,7 +640,27 @@ export const AdminDashboard = () => {
         >
           <Bell className="w-4 h-4" /> Quản Lý Thông Báo
         </button>
+        <button
+          onClick={() => {
+            setActiveAdminTab('wise-bee-knowledge');
+            triggerSound('click');
+            setSearchParams({ tab: 'wise-bee-knowledge' }, { replace: true });
+          }}
+          className={`flex-1 min-w-[140px] py-3 text-xs sm:text-sm font-black rounded-xl transition-all flex items-center justify-center gap-2 ${
+            activeAdminTab === 'wise-bee-knowledge'
+              ? 'bg-amber-400 text-amber-950 shadow-md border-b-4 border-amber-600'
+              : 'text-slate-600 hover:bg-amber-50'
+          }`}
+        >
+          <span aria-hidden="true">🐝</span> Kho Tri Thức Ong
+        </button>
       </div>
+
+      {activeAdminTab === 'wise-bee-knowledge' && (
+        <div className="mb-10 animate-fadeIn">
+          <WiseBeeKnowledgeManager role="admin" classes={classesListState} />
+        </div>
+      )}
 
       {activeAdminTab === 'notifications' && (
         <div className="mb-10 animate-fadeIn">

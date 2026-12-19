@@ -23,12 +23,14 @@ import { CompetitionSpectatorPage } from './pages/CompetitionSpectatorPage';
 const isWiseBeeLauncherEnabled =
   import.meta.env.DEV ||
   import.meta.env.VITE_ENABLE_WISE_BEE_MOCK === 'true' ||
-  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true';
+  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true' ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_OFFLINE === 'true';
 
 const WiseBeeLauncher =
   import.meta.env.DEV ||
   import.meta.env.VITE_ENABLE_WISE_BEE_MOCK === 'true' ||
-  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true'
+  import.meta.env.VITE_ENABLE_WISE_BEE_LIVE === 'true' ||
+  import.meta.env.VITE_ENABLE_WISE_BEE_OFFLINE === 'true'
     ? React.lazy(() =>
         import('./components/wise-bee/WiseBeeLauncher').then((m) => ({
           default: m.WiseBeeLauncher,

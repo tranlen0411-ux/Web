@@ -1,0 +1,48 @@
+/* Scoped subtle motion for Wise Bee 3D mascot — strictly respects prefers-reduced-motion */
+@keyframes wiseBeeGentleHover {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-2.5px) rotate(1.5deg);
+  }
+}
+
+@keyframes wiseBeeWingFlutter {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  25% {
+    transform: translateY(-2px) rotate(-3deg) scale(1.03);
+  }
+  75% {
+    transform: translateY(-1px) rotate(3deg) scale(1.03);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wise-bee-mascot-float {
+    animation: wiseBeeGentleHover 3.4s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .wise-bee-mascot-flutter {
+    animation: wiseBeeWingFlutter 1.1s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .group:hover .wise-bee-mascot-interactive {
+    animation: wiseBeeWingFlutter 0.75s ease-in-out 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wise-bee-mascot-float,
+  .wise-bee-mascot-flutter,
+  .wise-bee-mascot-interactive,
+  .group:hover .wise-bee-mascot-interactive {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
