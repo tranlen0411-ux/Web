@@ -294,41 +294,51 @@ function evaluateArithmeticTokens(tokens: Token[]): Rational {
   return result;
 }
 
-// Unit conversion tables in exact rational ratios relative to base unit
-const UNIT_GROUPS: ReadonlyArray<{
+interface UnitDefinition {
+  label: string;
+  toBaseNum: bigint;
+  toBaseDen: bigint;
+}
+
+interface UnitGroup {
   groupName: string;
-  units: Readonly<Record<string, { label: string; toBaseNum: bigint; toBaseDen: bigint }>>;
-}> = Object.freeze([
+  units: Readonly<Record<string, UnitDefinition>>;
+}
+
+// Unit conversion tables in exact rational ratios relative to base unit
+const UNIT_GROUP_LIST: UnitGroup[] = [
   {
     groupName: 'độ dài',
-    units: {
+    units: Object.freeze<Record<string, UnitDefinition>>({
       mm: { label: 'mm', toBaseNum: 1n, toBaseDen: 1n },
       cm: { label: 'cm', toBaseNum: 10n, toBaseDen: 1n },
       dm: { label: 'dm', toBaseNum: 100n, toBaseDen: 1n },
       m: { label: 'm', toBaseNum: 1000n, toBaseDen: 1n },
       km: { label: 'km', toBaseNum: 1_000_000n, toBaseDen: 1n },
-    },
+    }),
   },
   {
     groupName: 'khối lượng',
-    units: {
+    units: Object.freeze<Record<string, UnitDefinition>>({
       g: { label: 'g', toBaseNum: 1n, toBaseDen: 1n },
       kg: { label: 'kg', toBaseNum: 1000n, toBaseDen: 1n },
       yen: { label: 'yến', toBaseNum: 10_000n, toBaseDen: 1n },
       ta: { label: 'tạ', toBaseNum: 100_000n, toBaseDen: 1n },
       tan: { label: 'tấn', toBaseNum: 1_000_000n, toBaseDen: 1n },
-    },
+    }),
   },
   {
     groupName: 'thời gian',
-    units: {
+    units: Object.freeze<Record<string, UnitDefinition>>({
       giay: { label: 'giây', toBaseNum: 1n, toBaseDen: 1n },
       phut: { label: 'phút', toBaseNum: 60n, toBaseDen: 1n },
       gio: { label: 'giờ', toBaseNum: 3600n, toBaseDen: 1n },
       ngay: { label: 'ngày', toBaseNum: 86400n, toBaseDen: 1n },
-    },
+    }),
   },
-]);
+];
+
+const UNIT_GROUPS: ReadonlyArray<UnitGroup> = Object.freeze(UNIT_GROUP_LIST);
 
 function mapMathError(errCode: string): SafeMathResult {
   if (errCode === 'DIVISION_BY_ZERO') {
