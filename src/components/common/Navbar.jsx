@@ -23,7 +23,7 @@ import { ChangePasswordModal } from './ChangePasswordModal';
 import { supabase } from '../../lib/supabase';
 
 export const Navbar = () => {
-  const { user, profile, signOut, globalClassFilter, setGlobalClassFilter } = useAuth();
+  const { user, profile, loading, signOut, globalClassFilter, setGlobalClassFilter } = useAuth();
   const { triggerSound } = useSound();
   const navigate = useNavigate();
   const location = useLocation();
@@ -179,6 +179,86 @@ export const Navbar = () => {
 
   const isLeaderboardActive = location.pathname === '/leaderboard';
   const isMaterialsActive = location.pathname === '/materials';
+  const isGuestAuthView = !loading && !user && location.pathname === '/auth';
+
+  // CHỈ KÍCH HOẠT HEADER PASTEL BO TRÒN RỘNG TRÊN TRANG /auth KHI CHƯA ĐĂNG NHẬP
+  if (isGuestAuthView) {
+    return (
+      <div className="sticky top-0 z-40 pt-2.5 sm:pt-4">
+        <header className="hv-guest-container hv-navbar-bar backdrop-blur-md px-2.5 sm:px-6 lg:px-4 xl:px-6 2xl:px-8 py-2 sm:py-3 xl:py-3.5">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-2 xl:gap-3 min-w-0">
+
+            {/* LOGO ONG ĐEO BA LÔ HỌC VUI (TỰ CO GỌN TRÊN MOBILE/1024px, GIỮ NGUYÊN 1440px/1920px) */}
+            <a
+              href="/auth"
+              onClick={(e) => {
+                e.preventDefault();
+                handleNavClick('/auth');
+              }}
+              className="flex items-center gap-1.5 sm:gap-3 lg:gap-2 xl:gap-3.5 group cursor-pointer shrink-0 min-w-0"
+            >
+              <div className="w-8 h-8 sm:w-12 sm:h-12 lg:w-11 lg:h-11 xl:w-14 xl:h-14 rounded-full border-2 sm:border-[3px] border-[#f59e0b] bg-white overflow-hidden shadow-md transform group-hover:scale-105 transition-transform shrink-0">
+                <img
+                  src="/images/hocvui-logo-bee.webp"
+                  alt="Logo Học Vui"
+                  width={56}
+                  height={56}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="leading-tight min-w-0">
+                <span className="text-[15px] sm:text-2xl lg:text-lg xl:text-[26px] font-black tracking-tight flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+                  <span className="text-[#F43F5E]">HỌC</span>
+                  <span className="text-[#0284C7]">VUI</span>
+                  <Sparkles className="hidden sm:inline w-4 h-4 xl:w-5 xl:h-5 text-amber-500 fill-amber-400 shrink-0" />
+                </span>
+                <span className="text-xs lg:text-[11px] xl:text-sm font-extrabold text-[#10B981] tracking-wide hidden sm:block -mt-0.5 whitespace-nowrap">
+                  Tiểu Học • Học mà chơi
+                </span>
+              </div>
+            </a>
+
+            {/* ĐIỀU HƯỚNG CÔNG KHAI (GIỮ ĐẦY ĐỦ 3 NÚT TỪ 1024px, THU GỌN ĐỆM Ở lg ĐỂ KHÔNG TRÀN) */}
+            <nav className="hidden lg:flex items-center lg:gap-1.5 xl:gap-3 shrink-0">
+              <button
+                onClick={handleGamesNavClick}
+                className="lg:px-3 xl:px-5 lg:py-2 xl:py-2.5 rounded-full font-extrabold lg:text-xs xl:text-base whitespace-nowrap transition-all flex items-center lg:gap-1.5 xl:gap-2 bg-white/95 text-slate-700 border-2 border-slate-200 hover:bg-sky-50 hover:text-sky-700 hover:border-sky-300 shadow-xs cursor-pointer"
+              >
+                <Gamepad2 className="w-3.5 h-3.5 xl:w-4 xl:h-4 text-sky-500 shrink-0" /> Kho Trò Chơi
+              </button>
+
+              <button
+                onClick={handleCompetitionNavClick}
+                className="lg:px-3 xl:px-5 lg:py-2 xl:py-2.5 rounded-full font-extrabold lg:text-xs xl:text-base whitespace-nowrap transition-all flex items-center lg:gap-1.5 xl:gap-2 bg-white/95 text-slate-700 border-2 border-slate-200 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300 shadow-xs cursor-pointer"
+              >
+                <Swords className="w-3.5 h-3.5 xl:w-4 xl:h-4 text-rose-500 shrink-0" /> Đấu Trường Trực Tiếp
+              </button>
+
+              <button
+                onClick={() => handleNavClick('/leaderboard')}
+                className="lg:px-3 xl:px-5 lg:py-2 xl:py-2.5 rounded-full font-extrabold lg:text-xs xl:text-base whitespace-nowrap transition-all flex items-center lg:gap-1.5 xl:gap-2 bg-white/95 text-slate-700 border-2 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-300 shadow-xs cursor-pointer"
+              >
+                <Trophy className="w-3.5 h-3.5 xl:w-4 xl:h-4 text-amber-500 shrink-0" /> Bảng Xếp Hạng
+              </button>
+            </nav>
+
+            {/* ÂM THANH & NÚT ĐĂNG NHẬP NẰM GỌN TRONG HEADER TRÊN MỌI KÍCH THƯỚC */}
+            <div className="flex items-center gap-1.5 sm:gap-2.5 xl:gap-3 shrink-0">
+              <SoundToggle />
+
+              <button
+                onClick={() => handleNavClick('/auth')}
+                className="px-3 sm:px-6 lg:px-4 xl:px-7 py-1.5 sm:py-2.5 lg:py-2 xl:py-3 hv-role-student text-white font-black text-xs sm:text-sm xl:text-base whitespace-nowrap rounded-full border-2 border-white shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer"
+              >
+                Đăng Nhập
+              </button>
+            </div>
+
+          </div>
+        </header>
+      </div>
+    );
+  }
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b-4 border-amber-200 shadow-sm">

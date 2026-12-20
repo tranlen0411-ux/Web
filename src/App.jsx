@@ -92,14 +92,47 @@ const HomeDispatcher = () => {
 };
 
 function AppRoutes() {
+  const { user, loading } = useAuth();
   const location = useLocation();
   const isSpectator = location.pathname.startsWith('/competition/spectator');
+  const isGuestAuthView = !loading && !user && location.pathname === '/auth';
 
   return (
-    <div className={`min-h-screen flex flex-col justify-between ${isSpectator ? 'bg-slate-950 text-slate-100' : 'bg-amber-50/60 font-sans'}`}>
+    <div
+      className={`min-h-screen flex flex-col justify-between ${
+        isSpectator
+          ? 'bg-slate-950 text-slate-100'
+          : isGuestAuthView
+          ? 'hv-guest-auth-shell font-sans'
+          : 'bg-amber-50/60 font-sans'
+      }`}
+    >
+      {isGuestAuthView && (
+        <>
+          <div aria-hidden="true" className="hv-side-deco hv-side-deco-left">
+            <span>🪙</span>
+            <span>🌟</span>
+            <span>✏️</span>
+            <span>⭐</span>
+            <span>💫</span>
+            <span>🎈</span>
+            <span>🎨</span>
+          </div>
+          <div aria-hidden="true" className="hv-side-deco hv-side-deco-right">
+            <span>⭐</span>
+            <span>🪙</span>
+            <span>✏️</span>
+            <span>🌟</span>
+            <span>🎈</span>
+            <span>💫</span>
+            <span>🪙</span>
+          </div>
+        </>
+      )}
+
       {!isSpectator && <Navbar />}
 
-      <main className="flex-grow">
+      <main className={isGuestAuthView ? 'flex-grow relative z-10' : 'flex-grow'}>
         <Routes>
           <Route path="/" element={<HomeDispatcher />} />
           <Route path="/auth" element={<AuthPage />} />
