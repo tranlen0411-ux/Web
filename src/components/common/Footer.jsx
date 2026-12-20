@@ -13,14 +13,12 @@ export const Footer = () => {
       <footer className="relative z-10 pb-6 pt-2 mt-6">
         <div className="hv-guest-container hv-white-panel py-7 px-6 text-center flex flex-col items-center">
           <div className="flex items-center gap-3 mb-2.5">
-            <div className="w-11 h-11 rounded-full border-2 border-[#f59e0b] bg-white overflow-hidden shadow-sm shrink-0">
-              <img
-                src="/images/hocvui-logo-bee.webp"
-                alt="Logo Học Vui"
-                width={44}
-                height={44}
-                className="w-full h-full object-cover"
-              />
+            <div
+              role="img"
+              aria-label="Logo Cú Mèo Học Vui"
+              className="w-11 h-11 rounded-full border-2 border-[#f59e0b] bg-gradient-to-tr from-amber-300 via-yellow-200 to-amber-100 flex items-center justify-center shadow-sm shrink-0 select-none leading-none text-[22px]"
+            >
+              🦉
             </div>
             <span className="text-xl sm:text-2xl font-black tracking-tight">
               <span className="text-[#F43F5E]">HỌC</span>{' '}

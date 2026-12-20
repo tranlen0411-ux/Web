@@ -188,7 +188,7 @@ export const Navbar = () => {
         <header className="hv-guest-container hv-navbar-bar backdrop-blur-md px-2.5 sm:px-6 lg:px-4 xl:px-6 2xl:px-8 py-2 sm:py-3 xl:py-3.5">
           <div className="flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-2 xl:gap-3 min-w-0">
 
-            {/* LOGO ONG ĐEO BA LÔ HỌC VUI (TỰ CO GỌN TRÊN MOBILE/1024px, GIỮ NGUYÊN 1440px/1920px) */}
+            {/* LOGO CÚ MÈO GỐC HỌC VUI (TỰ CO GỌN TRÊN MOBILE/1024px, GIỮ NGUYÊN 1440px/1920px) */}
             <a
               href="/auth"
               onClick={(e) => {
@@ -197,14 +197,12 @@ export const Navbar = () => {
               }}
               className="flex items-center gap-1.5 sm:gap-3 lg:gap-2 xl:gap-3.5 group cursor-pointer shrink-0 min-w-0"
             >
-              <div className="w-8 h-8 sm:w-12 sm:h-12 lg:w-11 lg:h-11 xl:w-14 xl:h-14 rounded-full border-2 sm:border-[3px] border-[#f59e0b] bg-white overflow-hidden shadow-md transform group-hover:scale-105 transition-transform shrink-0">
-                <img
-                  src="/images/hocvui-logo-bee.webp"
-                  alt="Logo Học Vui"
-                  width={56}
-                  height={56}
-                  className="w-full h-full object-cover"
-                />
+              <div
+                role="img"
+                aria-label="Logo Cú Mèo Học Vui"
+                className="w-8 h-8 sm:w-12 sm:h-12 lg:w-11 lg:h-11 xl:w-14 xl:h-14 rounded-full border-2 sm:border-[3px] border-[#f59e0b] bg-gradient-to-tr from-amber-300 via-yellow-200 to-amber-100 flex items-center justify-center shadow-md transform group-hover:scale-105 transition-transform shrink-0 select-none leading-none text-base sm:text-2xl lg:text-[22px] xl:text-[28px]"
+              >
+                🦉
               </div>
               <div className="leading-tight min-w-0">
                 <span className="text-[15px] sm:text-2xl lg:text-lg xl:text-[26px] font-black tracking-tight flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">

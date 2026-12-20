@@ -198,16 +198,14 @@ export const AuthPage = () => {
           aria-label="Biểu mẫu đăng nhập Học Vui"
           className="w-full max-w-[560px] hv-white-panel p-6 sm:p-8 relative overflow-hidden"
         >
-          {/* TIÊU ĐỀ NHỎ TRONG KHUNG ĐĂNG NHẬP KÈM LOGO ONG */}
+          {/* TIÊU ĐỀ NHỎ TRONG KHUNG ĐĂNG NHẬP KÈM LOGO CÚ MÈO */}
           <div className="flex items-center justify-center gap-3 mb-5">
-            <div className="w-12 h-12 rounded-full border-[2.5px] border-[#f59e0b] bg-white overflow-hidden shadow-sm shrink-0">
-              <img
-                src="/images/hocvui-logo-bee.webp"
-                alt="Logo Ong Học Vui"
-                width={48}
-                height={48}
-                className="w-full h-full object-cover"
-              />
+            <div
+              role="img"
+              aria-label="Logo Cú Mèo Học Vui"
+              className="w-12 h-12 rounded-full border-[2.5px] border-[#f59e0b] bg-gradient-to-tr from-amber-300 via-yellow-200 to-amber-100 flex items-center justify-center shadow-sm shrink-0 select-none leading-none text-2xl"
+            >
+              🦉
             </div>
             <div className="text-left">
               <h3 className="text-lg sm:text-xl font-black tracking-tight leading-tight">
