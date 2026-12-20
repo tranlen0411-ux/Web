@@ -132,32 +132,32 @@ export const AuthPage = () => {
   };
 
   return (
-    <div className="py-4 sm:py-5 lg:py-6 flex flex-col gap-5 lg:gap-6">
+    <div className="py-3 sm:py-4 lg:py-5 flex flex-col gap-3.5 sm:gap-4 lg:gap-5">
       {/* 1. BANNER LỚN BẰNG ĐÚNG HEADER (~1600px TRÊN 1920px, TỶ LỆ 3:1 KHÔNG MÉO) */}
       <GuestHeroBanner />
 
       {/* 2. KHUNG CHÀO MỪNG MÀU XANH NHẠT BO TRÒN — RỘNG BẰNG ĐÚNG KHUNG BANNER, CĂN GIỮA */}
       <section
         aria-label="Khung chào mừng Học Vui Tiểu Học"
-        className="hv-guest-container hv-welcome-box px-5 sm:px-8 lg:px-10 py-6 sm:py-7 text-center flex flex-col items-center"
+        className="hv-guest-container hv-welcome-box px-3.5 sm:px-7 lg:px-10 py-3.5 sm:py-5 lg:py-6 text-center flex flex-col items-center"
       >
-        <div className="flex items-center justify-center gap-2.5 sm:gap-3 mb-2">
-          <span aria-hidden="true" className="text-2xl sm:text-3xl lg:text-4xl leading-none">👋</span>
-          <h2 className="text-xl sm:text-2xl lg:text-[30px] font-black text-[#1e40af] tracking-tight leading-snug">
-            Chào mừng bạn đến với Vương quốc Tri thức Học Vui!
+        <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 mb-1.5 sm:mb-2">
+          <span aria-hidden="true" className="text-xl sm:text-2xl lg:text-3xl leading-none shrink-0">👋</span>
+          <h2 className="text-[18px] sm:text-2xl lg:text-[28px] font-black text-[#1e40af] tracking-tight leading-snug">
+            Chào mừng đến với Học Vui!
           </h2>
         </div>
 
-        <p className="text-sm sm:text-base lg:text-lg font-bold text-[#1e3a8a] max-w-3xl mb-5">
-          Hãy chọn vai trò đăng nhập để tích lũy Sao Thưởng, chơi trò chơi học tập và hoàn thành bài tập từ Thầy Cô nhé!
+        <p className="text-[14px] sm:text-[15px] lg:text-[16px] font-bold text-[#1e3a8a] leading-snug max-w-2xl mb-3 sm:mb-4">
+          Chọn vai trò đăng nhập để học tập, chơi trò chơi và tích lũy Sao Thưởng nhé!
         </p>
 
         {/* CÁC NÚT LỰA CHỌN ĐĂNG NHẬP CÂN ĐỐI TRONG KHUNG CHÀO MỪNG (SỬ DỤNG ĐÚNG LUỒNG HIỆN CÓ) */}
-        <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-3.5">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 lg:gap-3">
           <button
             type="button"
             onClick={() => selectLoginMode('student_quick', true)}
-            className={`hv-role-student px-5 sm:px-6 py-2.5 sm:py-3 rounded-full text-xs sm:text-sm lg:text-base font-black inline-flex items-center gap-2 border-2 border-white transition-all hover:-translate-y-0.5 cursor-pointer ${
+            className={`hv-role-student min-h-[44px] px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full text-[13px] sm:text-[14px] font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 border-2 border-white transition-all hover:-translate-y-0.5 cursor-pointer ${
               mode === 'student_quick' ? 'ring-4 ring-sky-300/75' : 'opacity-95 hover:opacity-100'
             }`}
           >
@@ -167,7 +167,7 @@ export const AuthPage = () => {
           <button
             type="button"
             onClick={() => selectLoginMode('email_login', true)}
-            className={`hv-role-teacher px-5 sm:px-6 py-2.5 sm:py-3 rounded-full text-xs sm:text-sm lg:text-base font-black inline-flex items-center gap-2 border-2 border-white transition-all hover:-translate-y-0.5 cursor-pointer ${
+            className={`hv-role-teacher min-h-[44px] px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full text-[13px] sm:text-[14px] font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 border-2 border-white transition-all hover:-translate-y-0.5 cursor-pointer ${
               mode !== 'student_quick' && mode !== 'forgot_password' ? 'ring-4 ring-purple-300/75' : 'opacity-95 hover:opacity-100'
             }`}
           >
@@ -177,7 +177,7 @@ export const AuthPage = () => {
           <button
             type="button"
             onClick={() => selectLoginMode('email_login', true)}
-            className="hv-role-admin px-5 sm:px-6 py-2.5 sm:py-3 rounded-full text-xs sm:text-sm lg:text-base font-black inline-flex items-center gap-2 border-2 border-white transition-all hover:-translate-y-0.5 opacity-95 hover:opacity-100 cursor-pointer"
+            className="hv-role-admin min-h-[44px] px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full text-[13px] sm:text-[14px] font-black inline-flex items-center justify-center gap-1.5 sm:gap-2 border-2 border-white transition-all hover:-translate-y-0.5 opacity-95 hover:opacity-100 cursor-pointer"
           >
             🛡️ Quản Trị Viên
           </button>
@@ -185,7 +185,7 @@ export const AuthPage = () => {
           <button
             type="button"
             onClick={() => { triggerSound('click'); setIsParentModalOpen(true); }}
-            className="px-5 sm:px-6 py-2.5 sm:py-3 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-xs sm:text-sm lg:text-base rounded-full border-2 border-white shadow-md inline-flex items-center gap-2 transition-all hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
+            className="min-h-[44px] px-3.5 sm:px-5 py-2 sm:py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-[13px] sm:text-[14px] rounded-full border-2 border-white shadow-md inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-all hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
           >
             👨‍👩‍👧 Phụ Huynh Tra Cứu Báo Cáo
           </button>

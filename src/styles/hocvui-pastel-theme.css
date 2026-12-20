@@ -209,6 +209,20 @@
   box-shadow: 0 10px 26px rgba(59, 130, 246, 0.12);
 }
 
+@media (max-width: 639px) {
+  .hv-guest-auth-shell .hv-banner-frame {
+    border-radius: 20px;
+  }
+
+  .hv-guest-auth-shell .hv-welcome-box {
+    border-radius: 20px;
+  }
+
+  .hv-guest-auth-shell .hv-white-panel {
+    border-radius: 22px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hv-guest-auth-shell .hv-btn-cta-orange {
     transition: none !important;
