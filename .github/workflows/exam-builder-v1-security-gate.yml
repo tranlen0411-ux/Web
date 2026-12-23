@@ -1,0 +1,57 @@
+name: Exam Builder V1 Security & Type Gate
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'supabase/functions/_shared/examRuntime.ts'
+      - 'supabase/functions/_shared/examRuntime.test.ts'
+      - 'supabase/functions/exam-management-api/**'
+      - 'tests/exam_management_api_*.test.mjs'
+      - '.github/workflows/exam-builder-v1-security-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exam-builder-v1-gate:
+    name: Exam Builder V1 Security & Type Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Deno 2.9.6
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: '2.9.6'
+
+      - name: Run Exam Management API Deno Type Check
+        run: deno check --no-lock --node-modules-dir=none supabase/functions/exam-management-api/index.ts
+
+      - name: Run Exam Builder V1 Deno Unit & Security Tests (27 cases)
+        run: >-
+          deno test --no-lock --node-modules-dir=none --allow-env
+          supabase/functions/_shared/examRuntime.test.ts
+          supabase/functions/exam-management-api/handler.test.ts
+
+      - name: Run Exam Builder V1 Node Pinning & Preflight Tests (20 cases)
+        run: >-
+          node --test
+          tests/exam_management_api_pinning_security.test.mjs
+          tests/exam_management_api_preflight.test.mjs

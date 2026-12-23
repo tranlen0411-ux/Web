@@ -33,6 +33,40 @@ export interface HandlerDependencies {
   examClient?: ExamQueryClient;
 }
 
+export interface QuestionBankItemRow {
+  id: string;
+  title: string | null;
+  subject?: string | null;
+  grade_level?: string | number | null;
+  question_type: string;
+  difficulty?: string | null;
+  status: string;
+  visibility: string;
+  school_id?: string | null;
+  author_id: string;
+  current_version_id: string;
+  version_count?: number | null;
+  tags?: string[] | null;
+}
+
+export interface QuestionBankOptionRow {
+  id?: string;
+  key?: string;
+  text?: string;
+  [key: string]: unknown;
+}
+
+export interface QuestionBankVersionRow {
+  id: string;
+  question_bank_item_id: string;
+  version_number: number;
+  prompt: string;
+  options: Array<QuestionBankOptionRow | string> | unknown;
+  media_urls?: unknown;
+  hints?: unknown;
+  explanation?: string | null;
+}
+
 function generateUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -686,8 +720,20 @@ export async function handleExamManagementRequest(
       }
 
       // 5. Enrich with CORE profiles and classes
-      const studentIds = Array.from(new Set(attempts.map((att: any) => att.student_id)));
-      const classIds = Array.from(new Set(assignments.map((a: any) => a.class_id)));
+      const studentIds = Array.from(
+        new Set<string>(
+          attempts
+            .map((att: any) => att?.student_id)
+            .filter((id: unknown): id is string => typeof id === 'string' && isValidUUID(id))
+        )
+      );
+      const classIds = Array.from(
+        new Set<string>(
+          assignments
+            .map((a: any) => a?.class_id)
+            .filter((id: unknown): id is string => typeof id === 'string' && isValidUUID(id))
+        )
+      );
 
       const studentsMap = new Map<string, any>();
       if (studentIds.length > 0) {
@@ -1056,8 +1102,8 @@ export async function handleExamManagementRequest(
         return createErrorResponse(500, 'INTERNAL_ERROR', 'Lỗi khi tra cứu ngân hàng câu hỏi.');
       }
 
-      const itemsList = qbItems || [];
-      const itemMap = new Map(itemsList.map((i: any) => [i.id, i]));
+      const itemsList: QuestionBankItemRow[] = (qbItems || []) as QuestionBankItemRow[];
+      const itemMap = new Map<string, QuestionBankItemRow>(itemsList.map((i) => [i.id, i]));
 
       // Yêu cầu tập hợp câu hỏi tìm thấy phải khớp chính xác 100% với danh sách yêu cầu (Tuyệt đối KHÔNG import một phần)
       if (itemsList.length !== qbItemIds.length) {
@@ -1079,7 +1125,9 @@ export async function handleExamManagementRequest(
       }
 
       // 4. Lấy danh sách version_id
-      const versionIds = itemsList.map((i: any) => i.current_version_id).filter(Boolean);
+      const versionIds = itemsList
+        .map((i) => i.current_version_id)
+        .filter((vid): vid is string => typeof vid === 'string' && isValidUUID(vid));
       if (versionIds.length !== itemsList.length) {
         return createErrorResponse(404, 'ERR_QB_VERSION_NOT_FOUND', 'Một hoặc nhiều câu hỏi chưa có phiên bản nội dung hợp lệ.');
       }
@@ -1106,7 +1154,8 @@ export async function handleExamManagementRequest(
         return createErrorResponse(500, 'INTERNAL_ERROR', 'Lỗi khi tải chi tiết phiên bản câu hỏi.');
       }
 
-      const versionsMap = new Map((versionsData || []).map((v: any) => [v.id, v]));
+      const versionsList: QuestionBankVersionRow[] = (versionsData || []) as QuestionBankVersionRow[];
+      const versionsMap = new Map<string, QuestionBankVersionRow>(versionsList.map((v) => [v.id, v]));
 
       // 5. Lấy đáp án bảo mật từ Server-Only RPC rpc_qb_get_answer_key_server_only
       const keysMap = new Map<string, any>();

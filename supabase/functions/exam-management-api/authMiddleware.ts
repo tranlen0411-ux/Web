@@ -3,6 +3,10 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { createErrorResponse } from './errors.ts';
+import {
+  resolveRuntimeConfig,
+  ResolveRuntimeConfigOptions,
+} from '../_shared/examRuntime.ts';
 
 export type ActorRole = 'admin' | 'teacher' | 'student';
 
@@ -59,6 +63,7 @@ export interface InjectedAuthDependencies {
 export interface ProductionAuthDependencies {
   mode?: 'production';
   env?: Record<string, string>;
+  runtimeOptions?: ResolveRuntimeConfigOptions;
 }
 
 export type AuthDependencies =
@@ -134,50 +139,22 @@ export async function verifyManagementAuthAndDeriveContext(
       return undefined;
     };
 
-    const coreUrl =
-      getEnv('SUPABASE_CORE_URL') ||
-      getEnv('CORE_SUPABASE_URL') ||
-      getEnv('SUPABASE_URL');
-    const coreAnonKey =
-      getEnv('SUPABASE_CORE_ANON_KEY') ||
-      getEnv('CORE_SUPABASE_ANON_KEY') ||
-      getEnv('SUPABASE_ANON_KEY');
-    const coreServiceKey =
-      getEnv('SUPABASE_CORE_SERVICE_ROLE_KEY') ||
-      getEnv('CORE_SUPABASE_SERVICE_ROLE_KEY');
+    const runtimeOptions = deps && 'runtimeOptions' in deps ? deps.runtimeOptions : undefined;
+    const cfg = resolveRuntimeConfig(getEnv, runtimeOptions);
 
-    const examUrl =
-      getEnv('EXAM_SUPABASE_URL') ||
-      getEnv('SUPABASE_URL') ||
-      'https://szptvqkoiphrhlionfoh.supabase.co';
-    const examServiceKey =
-      getEnv('EXAM_SUPABASE_SERVICE_ROLE_KEY') ||
-      getEnv('SUPABASE_SERVICE_ROLE_KEY');
-
-    if (!coreUrl || !coreAnonKey) {
+    if (!cfg) {
       return {
         ok: false,
         response: createErrorResponse(
           500,
           'INTERNAL_ERROR',
-          'Thiếu cấu hình kết nối dự án CORE.'
-        ),
-      };
-    }
-
-    if (!examUrl || !examServiceKey) {
-      return {
-        ok: false,
-        response: createErrorResponse(
-          500,
-          'INTERNAL_ERROR',
-          'Thiếu cấu hình kết nối dự án NEW (Service Role).'
+          'Cấu hình môi trường không hợp lệ hoặc không vượt qua kiểm tra an ninh định danh dự án (Fail-Closed).'
         ),
       };
     }
 
     // Client 1: Dùng Bearer token người dùng gửi lên để xác thực qua CORE Auth
-    callerClient = createClient(coreUrl, coreAnonKey, {
+    callerClient = createClient(cfg.coreUrl, cfg.coreAnonKey, {
       global: {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -190,7 +167,7 @@ export async function verifyManagementAuthAndDeriveContext(
     }) as unknown as CallerAuthClient;
 
     // Client 2: Dùng Service Role trên CORE để đọc phân quyền profile & classes an toàn
-    coreClient = createClient(coreUrl, coreServiceKey || coreAnonKey, {
+    coreClient = createClient(cfg.coreUrl, cfg.coreServiceKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -198,7 +175,7 @@ export async function verifyManagementAuthAndDeriveContext(
     }) as unknown as CoreQueryClient;
 
     // Client 3: Dùng Service Role trên NEW để thực thi RPCs và thao tác bảng exam
-    examClient = createClient(examUrl, examServiceKey, {
+    examClient = createClient(cfg.examUrl, cfg.examServiceKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
